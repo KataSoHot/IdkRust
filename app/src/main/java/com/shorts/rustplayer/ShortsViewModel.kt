@@ -169,6 +169,9 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                     RustBridge.syncVideos(scanned)
                 }
             }
+            if (forceRescan) {
+                unfilteredFeedSnapshots.clear()
+            }
             refreshMetaAndLibrary()
             val currentForYou = _uiState.value.feeds[AppTab.FOR_YOU]
             if (forceRescan || currentForYou == null || !currentForYou.isLoaded) {
@@ -582,6 +585,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         if (existing.liked == newLiked) return
 
         patchVideoInAllFeeds(filePath) { it.copy(liked = newLiked) }
+        syncSnapshotMembership(AppTab.LIKES, existing.copy(liked = newLiked), newLiked)
 
         // Keep inactive LIKES tab cleanly synced on both like AND unlike
         if (_uiState.value.activeTab != AppTab.LIKES) {
@@ -637,6 +641,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         if (existing.favorited == newFav) return
 
         patchVideoInAllFeeds(filePath) { it.copy(favorited = newFav) }
+        syncSnapshotMembership(AppTab.FAVORITES, existing.copy(favorited = newFav), newFav)
 
         if (_uiState.value.activeTab != AppTab.FAVORITES) {
             _uiState.update { state ->
@@ -687,14 +692,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun hideVideo(filePath: String) {
         savedAnchorByTab.values.removeAll { it.filePath == filePath }
-        unfilteredFeedSnapshots.entries.forEach { (tab, snap) ->
-            val idx = snap.videos.indexOfFirst { it.filePath == filePath }
-            if (idx >= 0) {
-                val nl = snap.videos.filterNot { it.filePath == filePath }
-                val ni = if (nl.isEmpty()) 0 else if (idx < snap.currentIndex) (snap.currentIndex - 1).coerceAtLeast(0) else snap.currentIndex.coerceAtMost(nl.lastIndex)
-                unfilteredFeedSnapshots[tab] = snap.copy(videos = nl, currentIndex = ni)
-            }
-        }
+        removeVideoFromSnapshots(filePath)
         val tab = _uiState.value.activeTab
         _uiState.update { state ->
             val updatedFeeds = state.feeds.mapValues { (_, f) ->
@@ -740,14 +738,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onVideoDeleted(filePath: String) {
         savedAnchorByTab.values.removeAll { it.filePath == filePath }
-        unfilteredFeedSnapshots.entries.forEach { (tab, snap) ->
-            val idx = snap.videos.indexOfFirst { it.filePath == filePath }
-            if (idx >= 0) {
-                val nl = snap.videos.filterNot { it.filePath == filePath }
-                val ni = if (nl.isEmpty()) 0 else if (idx < snap.currentIndex) (snap.currentIndex - 1).coerceAtLeast(0) else snap.currentIndex.coerceAtMost(nl.lastIndex)
-                unfilteredFeedSnapshots[tab] = snap.copy(videos = nl, currentIndex = ni)
-            }
-        }
+        removeVideoFromSnapshots(filePath)
         sessionPositions.remove(filePath)
         val tab = _uiState.value.activeTab
         _uiState.update { st ->
@@ -801,6 +792,31 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     if (active) saveCurrentPlaybackPosition(tab)
                     loadTabFeed(tab, resetPosition = false)
+                }
+            }
+            for (tab in unfilteredFeedSnapshots.keys.toList()) {
+                val curSnap = unfilteredFeedSnapshots[tab] ?: continue
+                if (curSnap.videos.any { it.filePath == filePath }) continue
+                val s = _uiState.value.settings
+                val item = withContext(Dispatchers.IO) {
+                    val raw = RustBridge.queryFeed(
+                        tab.feedKey,
+                        emptySet(),
+                        SortMode.NEWEST,
+                        if (tab == AppTab.FOR_YOU) s.unwatchedOnly else false,
+                        if (tab == AppTab.FOR_YOU) s.portraitOnly else false,
+                        if (tab == AppTab.FOR_YOU) s.maxDurationMs else 0L
+                    )
+                    raw.firstOrNull { it.filePath == filePath }
+                }
+                if (item != null) {
+                    val latestSnap = unfilteredFeedSnapshots[tab] ?: continue
+                    if (latestSnap.videos.none { it.filePath == filePath }) {
+                        val pos = (latestSnap.currentIndex + 1).coerceIn(0, latestSnap.videos.size)
+                        unfilteredFeedSnapshots[tab] = latestSnap.copy(
+                            videos = latestSnap.videos.toMutableList().apply { add(pos, item) }
+                        )
+                    }
                 }
             }
             _uiState.update { it.copy(snackbar = SnackbarEvent(id = System.currentTimeMillis(), message = "Video restored")) }
@@ -863,6 +879,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             if (imported >= 0) {
+                unfilteredFeedSnapshots.clear()
                 refreshMetaAndLibrary()
                 loadTabFeed(AppTab.FOR_YOU, resetPosition = false)
                 loadTabFeed(AppTab.LIKES, resetPosition = false)
@@ -932,7 +949,21 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 lastActivatedKey = null
                 activateActiveTabVideo(forceSeek = true)
             }
-            viewModelScope.launch { refreshMetaAndLibrary() }
+            viewModelScope.launch {
+                refreshMetaAndLibrary()
+                if ((reloadForYou || _uiState.value.feeds[AppTab.FOR_YOU]?.isLoaded == true) && AppTab.FOR_YOU !in restoredTabs) {
+                    savedAnchorByTab.remove(AppTab.FOR_YOU)
+                    if (_uiState.value.activeTab == AppTab.FOR_YOU) lastActivatedKey = null
+                    loadTabFeed(AppTab.FOR_YOU, resetPosition = false)
+                }
+                for (tab in listOf(AppTab.LIKES, AppTab.FAVORITES)) {
+                    if (tab !in restoredTabs && _uiState.value.feeds[tab]?.isLoaded == true) {
+                        savedAnchorByTab.remove(tab)
+                        if (_uiState.value.activeTab == tab) lastActivatedKey = null
+                        loadTabFeed(tab, resetPosition = false)
+                    }
+                }
+            }
             return
         }
 
@@ -1028,6 +1059,56 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 withContext(Dispatchers.IO) {
                     RustBridge.markWatched(filePath, now)
                 }
+            }
+        }
+    }
+
+    private fun syncSnapshotMembership(tab: AppTab, item: VideoItem, include: Boolean) {
+        val snap = unfilteredFeedSnapshots[tab] ?: return
+        if (!snap.isLoaded) return
+        if (include) {
+            if (snap.videos.none { it.filePath == item.filePath }) {
+                val newList = listOf(item) + snap.videos
+                val newIdx = if (snap.videos.isEmpty()) 0 else (snap.currentIndex + 1).coerceAtMost(newList.lastIndex)
+                unfilteredFeedSnapshots[tab] = snap.copy(videos = newList, currentIndex = newIdx)
+            }
+        } else {
+            val idx = snap.videos.indexOfFirst { it.filePath == item.filePath }
+            if (idx >= 0) {
+                val newList = snap.videos.filterNot { it.filePath == item.filePath }
+                val newIdx = when {
+                    newList.isEmpty() -> 0
+                    idx < snap.currentIndex -> (snap.currentIndex - 1).coerceAtLeast(0)
+                    else -> snap.currentIndex.coerceAtMost(newList.lastIndex)
+                }
+                val resetCurrent = newList.isEmpty() || idx == snap.currentIndex
+                unfilteredFeedSnapshots[tab] = snap.copy(
+                    videos = newList,
+                    currentIndex = newIdx,
+                    savedPositionMs = if (resetCurrent) 0L else snap.savedPositionMs,
+                    userPaused = if (resetCurrent) false else snap.userPaused
+                )
+            }
+        }
+    }
+
+    private fun removeVideoFromSnapshots(filePath: String) {
+        for ((tab, snap) in unfilteredFeedSnapshots.toMap()) {
+            val idx = snap.videos.indexOfFirst { it.filePath == filePath }
+            if (idx >= 0) {
+                val nl = snap.videos.filterNot { it.filePath == filePath }
+                val ni = when {
+                    nl.isEmpty() -> 0
+                    idx < snap.currentIndex -> (snap.currentIndex - 1).coerceAtLeast(0)
+                    else -> snap.currentIndex.coerceAtMost(nl.lastIndex)
+                }
+                val resetCurrent = nl.isEmpty() || idx == snap.currentIndex
+                unfilteredFeedSnapshots[tab] = snap.copy(
+                    videos = nl,
+                    currentIndex = ni,
+                    savedPositionMs = if (resetCurrent) 0L else snap.savedPositionMs,
+                    userPaused = if (resetCurrent) false else snap.userPaused
+                )
             }
         }
     }
