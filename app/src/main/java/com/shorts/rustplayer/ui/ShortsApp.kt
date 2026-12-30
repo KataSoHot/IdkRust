@@ -354,10 +354,10 @@ fun ShortsApp(
                     if (activeVideo != null) {
                         MoreOptionsSheet(
                             video = activeVideo,
-                            currentSpeed = uiState.settings.playbackSpeed,
+                            fillScreen = uiState.settings.fillScreen,
                             selectedFolders = uiState.settings.selectedFolders,
                             folders = uiState.folders,
-                            onSelectSpeed = { viewModel.setPlaybackSpeed(it) },
+                            onToggleCrop = { viewModel.updateSettings({ it.copy(fillScreen = !it.fillScreen) }, false) },
                             onToggleFolder = { folder -> viewModel.toggleFolder(folder) },
                             onReshuffle = { viewModel.reshuffleForYou() },
                             onOpenSettings = {

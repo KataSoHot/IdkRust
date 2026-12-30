@@ -12,11 +12,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Settings
@@ -25,6 +28,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -38,16 +43,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shorts.rustplayer.FolderInfo
 import com.shorts.rustplayer.VideoItem
-import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MoreOptionsSheet(
     video: VideoItem,
-    currentSpeed: Float,
+    fillScreen: Boolean,
     selectedFolders: Set<String>,
     folders: List<FolderInfo>,
-    onSelectSpeed: (Float) -> Unit,
+    onToggleCrop: () -> Unit,
     onToggleFolder: (String?) -> Unit,
     onReshuffle: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -106,26 +110,34 @@ fun MoreOptionsSheet(
 
             HorizontalDivider(color = Color(0xFF242430))
 
-            Column {
-                Text(
-                    text = "Playback speed",
-                    color = Color(0xFF9A9AA8),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
-                        SelectChip(
-                            label = "${spd}x",
-                            selected = abs(currentSpeed - spd) < 0.05f,
-                            onClick = { onSelectSpeed(spd) }
-                        )
-                    }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Crop to edges",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Fill screen / crop edges",
+                        color = Color(0xFF9A9AA8),
+                        fontSize = 12.sp
+                    )
                 }
+                Switch(
+                    checked = fillScreen,
+                    onCheckedChange = { onToggleCrop() },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = Color(0xFFFF4D79),
+                        uncheckedThumbColor = Color(0xFFB0B0BE),
+                        uncheckedTrackColor = Color(0xFF282834)
+                    )
+                )
             }
 
             if (folders.isNotEmpty()) {
@@ -137,21 +149,28 @@ fun MoreOptionsSheet(
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 230.dp)
+                            .verticalScroll(rememberScrollState())
                     ) {
-                        SelectChip(
-                            label = "All",
-                            selected = selectedFolders.isEmpty(),
-                            onClick = { onToggleFolder(null) }
-                        )
-                        folders.take(15).forEach { f ->
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             SelectChip(
-                                label = "${f.name} (${f.count})",
-                                selected = f.name in selectedFolders,
-                                onClick = { onToggleFolder(f.name) }
+                                label = "All",
+                                selected = selectedFolders.isEmpty(),
+                                onClick = { onToggleFolder(null) }
                             )
+                            folders.forEach { f ->
+                                SelectChip(
+                                    label = "${f.name} (${f.count})",
+                                    selected = f.name in selectedFolders,
+                                    onClick = { onToggleFolder(f.name) }
+                                )
+                            }
                         }
                     }
                 }
