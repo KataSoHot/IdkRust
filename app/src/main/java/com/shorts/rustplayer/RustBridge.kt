@@ -19,6 +19,7 @@ object RustBridge {
     private external fun nativeSetLiked(filePath: String, liked: Boolean): Boolean
     private external fun nativeSetFavorited(filePath: String, favorited: Boolean): Boolean
     private external fun nativeSetHidden(filePath: String, hidden: Boolean): Boolean
+    private external fun nativeDeleteVideo(filePath: String): Boolean
     private external fun nativeMarkWatched(filePath: String, timestampMs: Long): Boolean
     private external fun nativeSavePosition(filePath: String, positionMs: Long): Boolean
     private external fun nativeGetFolders(portraitOnly: Boolean, maxDurationMs: Long): String
@@ -72,6 +73,7 @@ object RustBridge {
     fun setLiked(filePath: String, liked: Boolean): Boolean = nativeSetLiked(filePath, liked)
     fun setFavorited(filePath: String, favorited: Boolean): Boolean = nativeSetFavorited(filePath, favorited)
     fun setHidden(filePath: String, hidden: Boolean): Boolean = nativeSetHidden(filePath, hidden)
+    fun deleteVideo(filePath: String): Boolean = nativeDeleteVideo(filePath)
     fun markWatched(filePath: String, timestampMs: Long): Boolean = nativeMarkWatched(filePath, timestampMs)
     fun savePosition(filePath: String, positionMs: Long): Boolean = nativeSavePosition(filePath, positionMs)
     fun exportBackup(): String = nativeExportBackup()

@@ -331,6 +331,11 @@ pub fn set_hidden(conn: &Connection, file_path: &str, hidden: bool) -> Result<()
     Ok(())
 }
 
+pub fn delete_video(conn: &Connection, file_path: &str) -> Result<()> {
+    conn.execute("DELETE FROM videos WHERE file_path = ?1", params![file_path])?;
+    Ok(())
+}
+
 pub fn mark_watched(conn: &Connection, file_path: &str, timestamp_ms: i64) -> Result<()> {
     conn.execute(
         "UPDATE videos SET watched = 1, watch_count = watch_count + 1, last_watched_at = ?1 WHERE file_path = ?2",

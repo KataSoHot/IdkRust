@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +51,7 @@ fun MoreOptionsSheet(
     onToggleFolder: (String?) -> Unit,
     onReshuffle: () -> Unit,
     onOpenSettings: () -> Unit,
+    onDeleteVideo: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -155,46 +157,22 @@ fun MoreOptionsSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1F1F2B))
-                        .border(1.dp, Color(0xFF2D2D3D), RoundedCornerShape(12.dp))
-                        .clickable {
-                            onReshuffle()
-                            onDismiss()
-                        }
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Color(0x28FF4D6A)).border(1.dp, Color(0x66FF4D6A), RoundedCornerShape(12.dp)).clickable { onDeleteVideo(); onDismiss() }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete video", tint = Color(0xFFFF6B81), modifier = Modifier.size(19.dp))
+                }
+                Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1F1F2B)).border(1.dp, Color(0xFF2D2D3D), RoundedCornerShape(12.dp)).clickable { onReshuffle(); onDismiss() }, contentAlignment = Alignment.Center) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Shuffle, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Reshuffle", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Reshuffle", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1F1F2B))
-                        .border(1.dp, Color(0xFF2D2D3D), RoundedCornerShape(12.dp))
-                        .clickable {
-                            onDismiss()
-                            onOpenSettings()
-                        }
-                        .padding(vertical = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+                Box(Modifier.weight(1f).height(44.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF1F1F2B)).border(1.dp, Color(0xFF2D2D3D), RoundedCornerShape(12.dp)).clickable { onDismiss(); onOpenSettings() }, contentAlignment = Alignment.Center) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Settings, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("All Settings", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.width(6.dp))
+                        Text("All Settings", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                     }
                 }
             }

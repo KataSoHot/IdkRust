@@ -54,6 +54,14 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     )
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
+    private val sessionSeed = System.nanoTime() xor System.currentTimeMillis()
+    private fun sessionShuffle(list: List<VideoItem>): List<VideoItem> = list.sortedBy { v ->
+        var x = sessionSeed
+        for (c in v.filePath) x = (x * 1315423911L) xor c.code.toLong()
+        x = (x xor (x ushr 30)) * -4658895280553007687L
+        x = (x xor (x ushr 27)) * -7723592293110705685L
+        x xor (x ushr 31)
+    }
     private var dbReady = false
     private var lastActivatedKey: Pair<AppTab, String>? = null
     private var progressPollerJob: Job? = null
@@ -140,9 +148,9 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         val (folders, stats, history, likes, favs, hidden) = withContext(Dispatchers.IO) {
             val f = RustBridge.getFolders(s.portraitOnly, s.maxDurationMs)
             val st = RustBridge.getStats(s.maxDurationMs)
-            val h = RustBridge.queryFeed(feedType = "history", portraitOnly = false, maxDurationMs = 0L)
-            val l = RustBridge.queryFeed(feedType = "likes", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L)
-            val fv = RustBridge.queryFeed(feedType = "favorites", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L)
+            val h = sessionShuffle(RustBridge.queryFeed(feedType = "history", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L))
+            val l = sessionShuffle(RustBridge.queryFeed(feedType = "likes", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L))
+            val fv = sessionShuffle(RustBridge.queryFeed(feedType = "favorites", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L))
             val hd = RustBridge.queryFeed(feedType = "hidden", portraitOnly = false, maxDurationMs = 0L)
             Tuple6(f, st, h, l, fv, hd)
         }
@@ -177,7 +185,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 AppTab.LIBRARY -> SortMode.NEWEST
             }
             val list = withContext(Dispatchers.IO) {
-                RustBridge.queryFeed(
+                val raw = RustBridge.queryFeed(
                     feedType = tab.feedKey,
                     folders = if (tab == AppTab.FOR_YOU) s.selectedFolders else emptySet(),
                     sortMode = sortToUse,
@@ -185,6 +193,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                     portraitOnly = if (tab == AppTab.FOR_YOU) s.portraitOnly else false,
                     maxDurationMs = if (tab == AppTab.FOR_YOU) s.maxDurationMs else 0L
                 )
+                if (tab == AppTab.LIKES || tab == AppTab.FAVORITES) sessionShuffle(raw) else raw
             }
 
             _uiState.update { state ->
@@ -665,6 +674,23 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             RustBridge.setHidden(filePath, true)
             refreshMetaAndLibrary()
         }
+    }
+
+    fun onVideoDeleted(filePath: String) {
+        val tab = _uiState.value.activeTab
+        _uiState.update { st ->
+            val feeds = st.feeds.mapValues { (_, f) ->
+                val idx = f.videos.indexOfFirst { it.filePath == filePath }
+                if (idx < 0) f else {
+                    val nl = f.videos.filterNot { it.filePath == filePath }
+                    val ni = if (nl.isEmpty()) 0 else if (idx < f.currentIndex) (f.currentIndex - 1).coerceAtLeast(0) else f.currentIndex.coerceAtMost(nl.lastIndex)
+                    f.copy(videos = nl, currentIndex = ni, savedPositionMs = 0L, userPaused = false, generation = f.generation + 1)
+                }
+            }
+            st.copy(feeds = feeds, snackbar = SnackbarEvent(id = System.currentTimeMillis(), message = "Video deleted"))
+        }
+        if (tab != AppTab.LIBRARY) { lastActivatedKey = null; activateActiveTabVideo(forceSeek = true) }
+        viewModelScope.launch(Dispatchers.IO) { RustBridge.deleteVideo(filePath); refreshMetaAndLibrary() }
     }
 
     fun unhideVideo(filePath: String) {

@@ -242,3 +242,12 @@ pub extern "system" fn Java_com_shorts_rustplayer_RustBridge_nativeImportBackup(
     }))
     .unwrap_or(-1)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_shorts_rustplayer_RustBridge_nativeDeleteVideo(mut env: JNIEnv, _class: JClass, file_path: JString) -> jboolean {
+    let ok = catch_unwind(AssertUnwindSafe(|| {
+        let path = match jstr_to_string(&mut env, file_path) { Some(p) => p, None => return false };
+        db::with_db(|conn| db::delete_video(conn, &path)).is_ok()
+    })).unwrap_or(false);
+    if ok { JNI_TRUE } else { JNI_FALSE }
+}
