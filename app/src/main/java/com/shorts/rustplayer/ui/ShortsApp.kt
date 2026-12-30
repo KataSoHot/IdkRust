@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,6 +88,19 @@ fun ShortsApp(
 ) {
     MaterialTheme(colorScheme = AppDarkColors) {
         val uiState by viewModel.uiState.collectAsState()
+
+        val historyGridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
+        val likesGridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
+        val favoritesGridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
+        val hiddenGridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
+        val libraryGridStates = remember(historyGridState, likesGridState, favoritesGridState, hiddenGridState) {
+            mapOf(
+                LibrarySection.HISTORY to historyGridState,
+                LibrarySection.LIKES to likesGridState,
+                LibrarySection.FAVORITES to favoritesGridState,
+                LibrarySection.HIDDEN to hiddenGridState
+            )
+        }
 
         var showMoreSheet by remember { mutableStateOf(false) }
         var isCurrentPageZoomed by remember { mutableStateOf(false) }
@@ -152,6 +166,7 @@ fun ShortsApp(
                                 LibraryScreen(
                                     uiState = uiState,
                                     isStandaloneHub = true,
+                                    gridStates = libraryGridStates,
                                     onSelectSection = { viewModel.selectLibrarySection(it) },
                                     onOpenVideo = { sec, filePath -> viewModel.openVideoFromLibrary(sec, filePath) },
                                     onUnhideVideo = { viewModel.unhideVideo(it) }
@@ -186,6 +201,7 @@ fun ShortsApp(
                         LibraryScreen(
                             uiState = uiState,
                             isStandaloneHub = false,
+                            gridStates = libraryGridStates,
                             onSelectSection = { viewModel.selectLibrarySection(it) },
                             onOpenVideo = { sec, filePath -> viewModel.openVideoFromLibrary(sec, filePath) },
                             onUnhideVideo = { viewModel.unhideVideo(it) }

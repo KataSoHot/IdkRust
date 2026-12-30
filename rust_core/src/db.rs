@@ -1,5 +1,4 @@
 use crate::models::{FeedQuery, FolderInfo, LibraryStats, ScanVideoInput, VideoRecord};
-use crate::shuffle::fisher_yates_osrng;
 use once_cell::sync::OnceCell;
 use rusqlite::{params, Connection, Result};
 use std::collections::HashSet;
@@ -254,10 +253,6 @@ pub fn query_feed(conn: &Connection, query: &FeedQuery) -> Result<Vec<VideoRecor
         }
     }
 
-    let use_random = query.feed_type != "history"
-        && query.feed_type != "hidden"
-        && query.sort_mode == "random";
-
     if query.feed_type == "history" {
         sql.push_str(" ORDER BY last_watched_at DESC, file_path ASC");
     } else if query.feed_type == "hidden" {
@@ -296,13 +291,9 @@ pub fn query_feed(conn: &Connection, query: &FeedQuery) -> Result<Vec<VideoRecor
         })
     };
 
-    let mut results: Vec<VideoRecord> = stmt
+    let results: Vec<VideoRecord> = stmt
         .query_map(rusqlite::params_from_iter(bind_values.iter()), map_row)?
         .collect::<Result<Vec<_>>>()?;
-
-    if use_random {
-        fisher_yates_osrng(&mut results);
-    }
 
     Ok(results)
 }
@@ -340,14 +331,6 @@ pub fn mark_watched(conn: &Connection, file_path: &str, timestamp_ms: i64) -> Re
     conn.execute(
         "UPDATE videos SET watched = 1, watch_count = watch_count + 1, last_watched_at = ?1 WHERE file_path = ?2",
         params![timestamp_ms, file_path],
-    )?;
-    Ok(())
-}
-
-pub fn save_position(conn: &Connection, file_path: &str, position_ms: i64) -> Result<()> {
-    conn.execute(
-        "UPDATE videos SET last_position_ms = ?1 WHERE file_path = ?2",
-        params![position_ms.max(0), file_path],
     )?;
     Ok(())
 }
@@ -582,7 +565,6 @@ mod tests {
         set_favorited(&conn, &path, true).unwrap();
         set_liked(&conn, &path, true).unwrap();
         mark_watched(&conn, &path, 555_555).unwrap();
-        save_position(&conn, &path, 4_200).unwrap();
 
         // Empty scan does nothing
         sync_videos(&mut conn, &[]).unwrap();
@@ -616,6 +598,5 @@ mod tests {
         assert!(favs[0].liked);
         assert!(favs[0].watched);
         assert_eq!(favs[0].last_watched_at, 555_555);
-        assert_eq!(favs[0].last_position_ms, 4_200);
     }
 }

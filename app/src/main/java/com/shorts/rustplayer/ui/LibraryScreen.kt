@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -81,6 +82,7 @@ private val MutedText = Color(0xFF9A9AA8)
 fun LibraryScreen(
     uiState: UiState,
     isStandaloneHub: Boolean,
+    gridStates: Map<LibrarySection, LazyGridState>,
     onSelectSection: (LibrarySection) -> Unit,
     onOpenVideo: (LibrarySection, String) -> Unit,
     onUnhideVideo: (String) -> Unit
@@ -150,24 +152,28 @@ fun LibraryScreen(
         when (uiState.librarySection) {
             LibrarySection.HISTORY -> VideoThumbnailGrid(
                 videos = uiState.libraryHistory,
+                gridState = gridStates.getValue(LibrarySection.HISTORY),
                 emptyMessage = "Videos you watch will show up here.",
                 isHiddenGrid = false,
                 onClickVideo = { onOpenVideo(LibrarySection.HISTORY, it.filePath) }
             )
             LibrarySection.LIKES -> VideoThumbnailGrid(
                 videos = uiState.libraryLikes,
+                gridState = gridStates.getValue(LibrarySection.LIKES),
                 emptyMessage = "No liked shorts yet. Double-tap any video to love it.",
                 isHiddenGrid = false,
                 onClickVideo = { onOpenVideo(LibrarySection.LIKES, it.filePath) }
             )
             LibrarySection.FAVORITES -> VideoThumbnailGrid(
                 videos = uiState.libraryFavorites,
+                gridState = gridStates.getValue(LibrarySection.FAVORITES),
                 emptyMessage = "No favorites yet. Tap the star icon to save shorts.",
                 isHiddenGrid = false,
                 onClickVideo = { onOpenVideo(LibrarySection.FAVORITES, it.filePath) }
             )
             LibrarySection.HIDDEN -> VideoThumbnailGrid(
                 videos = uiState.libraryHidden,
+                gridState = gridStates.getValue(LibrarySection.HIDDEN),
                 emptyMessage = "No blocked videos.",
                 isHiddenGrid = true,
                 onClickVideo = { onUnhideVideo(it.filePath) }
@@ -179,6 +185,7 @@ fun LibraryScreen(
 @Composable
 private fun VideoThumbnailGrid(
     videos: List<VideoItem>,
+    gridState: LazyGridState,
     emptyMessage: String,
     isHiddenGrid: Boolean,
     onClickVideo: (VideoItem) -> Unit
@@ -209,6 +216,7 @@ private fun VideoThumbnailGrid(
     }
 
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Fixed(3),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -524,7 +532,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Reshuffle For You",
+                        text = "Reshuffle",
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold
