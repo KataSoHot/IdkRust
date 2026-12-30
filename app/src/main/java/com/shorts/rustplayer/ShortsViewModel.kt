@@ -59,6 +59,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     private val historySeed = (sessionSeed xor 1013904223L) * -4658895280553007687L
     private val likesSeed = (sessionSeed xor 2246822519L) * -7723592293110705685L
     private val favoritesSeed = (sessionSeed xor 3266489917L) * 1315423911L
+    private val sessionPositions = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private fun sessionShuffle(list: List<VideoItem>, seed: Long = sessionSeed): List<VideoItem> = list.sortedBy { v ->
         var x = seed
         for (c in v.filePath) x = (x * 1315423911L) xor c.code.toLong()
@@ -426,10 +427,8 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         val prevVideo = feed.currentVideo
         if (prevVideo != null && prevVideo.filePath != targetVideo.filePath) {
             val prevPos = playerPool.getCurrentPosition(prevVideo.filePath)
+            sessionPositions[prevVideo.filePath] = prevPos
             patchVideoInAllFeeds(prevVideo.filePath) { it.copy(lastPositionMs = prevPos) }
-            viewModelScope.launch(Dispatchers.IO) {
-                RustBridge.savePosition(prevVideo.filePath, prevPos)
-            }
         }
 
         val pageChanged = (feed.currentIndex != pageIndex)
@@ -437,12 +436,13 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { state ->
                 val cur = state.feeds[tab] ?: return@update state
                 val latestTarget = cur.videos.getOrNull(pageIndex) ?: targetVideo
+                val savedPos = sessionPositions[latestTarget.filePath] ?: 0L
                 val resumePos = if (
-                    latestTarget.lastPositionMs > 1500L &&
+                    savedPos > 1500L &&
                     latestTarget.durationMs > 3000L &&
-                    latestTarget.lastPositionMs < (latestTarget.durationMs - 1500L)
+                    savedPos < (latestTarget.durationMs - 1500L)
                 ) {
-                    latestTarget.lastPositionMs
+                    savedPos
                 } else 0L
                 val updated = cur.copy(
                     currentIndex = pageIndex,
@@ -517,10 +517,8 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         playerPool.setPlayWhenReady(current.filePath, !paused)
         if (paused) {
             watchedTimerJob?.cancel()
+            sessionPositions[current.filePath] = pos
             patchVideoInAllFeeds(current.filePath) { it.copy(lastPositionMs = pos) }
-            viewModelScope.launch(Dispatchers.IO) {
-                RustBridge.savePosition(current.filePath, pos)
-            }
         } else {
             scheduleWatchedMarkIfPlaying(current.filePath, true)
         }
@@ -688,6 +686,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onVideoDeleted(filePath: String) {
+        sessionPositions.remove(filePath)
         val tab = _uiState.value.activeTab
         _uiState.update { st ->
             val feeds = st.feeds.mapValues { (_, f) ->
@@ -695,7 +694,8 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 if (idx < 0) f else {
                     val nl = f.videos.filterNot { it.filePath == filePath }
                     val ni = if (nl.isEmpty()) 0 else if (idx < f.currentIndex) (f.currentIndex - 1).coerceAtLeast(0) else f.currentIndex.coerceAtMost(nl.lastIndex)
-                    f.copy(videos = nl, currentIndex = ni, savedPositionMs = 0L, userPaused = false, generation = f.generation + 1)
+                    val resetCurrent = nl.isEmpty() || idx == f.currentIndex
+                    f.copy(videos = nl, currentIndex = ni, savedPositionMs = if (resetCurrent) 0L else f.savedPositionMs, userPaused = if (resetCurrent) false else f.userPaused, generation = f.generation + 1)
                 }
             }
             st.copy(feeds = feeds, snackbar = SnackbarEvent(id = System.currentTimeMillis(), message = "Video deleted"))
@@ -834,6 +834,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun reshuffleForYou() {
+        sessionPositions.clear()
         forYouSeed = System.nanoTime() xor (forYouSeed * 6364136223846793005L + 1442695040888963407L)
         val updated = _uiState.value.settings.copy(sortMode = SortMode.RANDOM)
         saveSettings(updated)
@@ -905,10 +906,8 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             val cur = state.feeds[tab] ?: return@update state
             state.copy(feeds = state.feeds + (tab to cur.copy(savedPositionMs = pos)))
         }
+        sessionPositions[current.filePath] = pos
         patchVideoInAllFeeds(current.filePath) { it.copy(lastPositionMs = pos) }
-        viewModelScope.launch(Dispatchers.IO) {
-            RustBridge.savePosition(current.filePath, pos)
-        }
     }
 
     fun onAppPaused() {

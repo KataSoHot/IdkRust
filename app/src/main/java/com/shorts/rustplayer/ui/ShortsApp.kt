@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -90,11 +91,27 @@ fun ShortsApp(
         var showMoreSheet by remember { mutableStateOf(false) }
         var isCurrentPageZoomed by remember { mutableStateOf(false) }
         val context = LocalContext.current
-        var pendingDeletePath by remember { mutableStateOf<String?>(null) }
+        var pendingDeletePath by rememberSaveable { mutableStateOf<String?>(null) }
+        var pendingDeleteUri by rememberSaveable { mutableStateOf<String?>(null) }
+        var pendingDeleteWasPaused by rememberSaveable { mutableStateOf(false) }
         val deleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
-            val path = pendingDeletePath; pendingDeletePath = null
-            if (res.resultCode == Activity.RESULT_OK && path != null) viewModel.onVideoDeleted(path)
-            else if (path != null) viewModel.setPaused(false)
+            val path = pendingDeletePath
+            val uriStr = pendingDeleteUri
+            val wasPaused = pendingDeleteWasPaused
+            pendingDeletePath = null
+            pendingDeleteUri = null
+            pendingDeleteWasPaused = false
+            if (res.resultCode == Activity.RESULT_OK && path != null) {
+                if (uriStr != null) {
+                    try {
+                        if (context.contentResolver.delete(Uri.parse(uriStr), null, null) > 0) viewModel.onVideoDeleted(path)
+                        else { if (!wasPaused) viewModel.setPaused(false); Toast.makeText(context, "Delete failed", Toast.LENGTH_SHORT).show() }
+                    } catch (_: Exception) {
+                        if (!wasPaused) viewModel.setPaused(false)
+                        Toast.makeText(context, "Delete failed", Toast.LENGTH_SHORT).show()
+                    }
+                } else viewModel.onVideoDeleted(path)
+            } else if (path != null && !wasPaused) viewModel.setPaused(false)
         }
 
         LaunchedEffect(uiState.snackbar?.id) {
@@ -335,22 +352,27 @@ fun ShortsApp(
                                 val t = activeVideo
                                 if (!File(t.filePath).exists()) viewModel.onVideoDeleted(t.filePath)
                                 else {
+                                    val wasPaused = uiState.feeds[uiState.activeTab]?.userPaused == true
                                     viewModel.setPaused(true)
                                     val u = Uri.parse(t.uri)
                                     try {
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                             pendingDeletePath = t.filePath
+                                            pendingDeleteUri = null
+                                            pendingDeleteWasPaused = wasPaused
                                             val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(u))
                                             deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
                                         } else if (context.contentResolver.delete(u, null, null) > 0) viewModel.onVideoDeleted(t.filePath)
-                                        else viewModel.setPaused(false)
+                                        else if (!wasPaused) viewModel.setPaused(false)
                                     } catch (e: SecurityException) {
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && e is RecoverableSecurityException) {
                                             pendingDeletePath = t.filePath
+                                            pendingDeleteUri = t.uri
+                                            pendingDeleteWasPaused = wasPaused
                                             deleteLauncher.launch(IntentSenderRequest.Builder(e.userAction.actionIntent.intentSender).build())
-                                        } else { pendingDeletePath = null; viewModel.setPaused(false); Toast.makeText(context, "Delete blocked", Toast.LENGTH_SHORT).show() }
+                                        } else { pendingDeletePath = null; pendingDeleteUri = null; pendingDeleteWasPaused = false; if (!wasPaused) viewModel.setPaused(false); Toast.makeText(context, "Delete blocked", Toast.LENGTH_SHORT).show() }
                                     } catch (_: Exception) {
-                                        pendingDeletePath = null; viewModel.setPaused(false); Toast.makeText(context, "Delete failed", Toast.LENGTH_SHORT).show()
+                                        pendingDeletePath = null; pendingDeleteUri = null; pendingDeleteWasPaused = false; if (!wasPaused) viewModel.setPaused(false); Toast.makeText(context, "Delete failed", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             },
