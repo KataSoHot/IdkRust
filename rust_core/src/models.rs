@@ -41,8 +41,6 @@ pub struct VideoRecord {
 pub struct FeedQuery {
     pub feed_type: String,
     #[serde(default)]
-    pub folder: Option<String>,
-    #[serde(default)]
     pub folders: Vec<String>,
     #[serde(default = "default_sort")]
     pub sort_mode: String,

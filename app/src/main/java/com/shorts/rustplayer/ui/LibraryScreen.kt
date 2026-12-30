@@ -592,8 +592,8 @@ fun SettingsScreen(
             }
             Spacer(modifier = Modifier.height(12.dp))
             SettingToggleRow(
-                title = "Fill screen (crop to edges)",
-                subtitle = "Off = Fit full frame · On = Fill entire display",
+                title = "Crop to edges",
+                subtitle = "Off = Fit full frame · On = Crop edges to fill display",
                 checked = s.fillScreen,
                 onCheckedChange = { checked ->
                     onUpdateSettings({ it.copy(fillScreen = checked) }, false)

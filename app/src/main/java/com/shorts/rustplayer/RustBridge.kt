@@ -58,7 +58,6 @@ object RustBridge {
     ): List<VideoItem> {
         val q = JSONObject().apply {
             put("feed_type", feedType)
-            put("folder", JSONObject.NULL)
             put("folders", JSONArray(folders.toList()))
             put("sort_mode", sortMode.key)
             put("unwatched_only", unwatchedOnly)

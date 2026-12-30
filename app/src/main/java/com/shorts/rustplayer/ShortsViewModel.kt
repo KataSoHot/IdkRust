@@ -63,21 +63,19 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     private var likesSeed = (sessionSeed xor 2246822519L) * -7723592293110705685L
     private var favoritesSeed = (sessionSeed xor 3266489917L) * 1315423911L
     private val sessionPositions = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private fun sessionShuffle(list: List<VideoItem>, seed: Long = sessionSeed): List<VideoItem> = list.sortedBy { v ->
+    private fun mixHash(seed: Long, filePath: String): Long {
         var x = seed
-        for (c in v.filePath) x = (x * 1315423911L) xor c.code.toLong()
+        for (c in filePath) x = (x * 1315423911L) xor c.code.toLong()
         x = (x xor (x ushr 30)) * -4658895280553007687L
         x = (x xor (x ushr 27)) * -7723592293110705685L
-        x xor (x ushr 31)
+        return x xor (x ushr 31)
     }
+    private fun sessionShuffle(list: List<VideoItem>, seed: Long = sessionSeed): List<VideoItem> =
+        list.sortedBy { v -> mixHash(seed, v.filePath) }
     private fun smartShuffle(list: List<VideoItem>, seed: Long): List<VideoItem> {
         val nowMs = System.currentTimeMillis()
         return list.map { v ->
-            var x = seed
-            for (c in v.filePath) x = (x * 1315423911L) xor c.code.toLong()
-            x = (x xor (x ushr 30)) * -4658895280553007687L
-            x = (x xor (x ushr 27)) * -7723592293110705685L
-            x = x xor (x ushr 31)
+            val x = mixHash(seed, v.filePath)
             val u = ((x ushr 12) + 1L).toDouble() / ((1L shl 52) + 1L).toDouble()
             val recency = when {
                 !v.watched && v.lastWatchedAt <= 0L -> 1.0
@@ -143,10 +141,6 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateDisplayTelemetry(refreshHz: Float, thermalLabel: String) {
         _uiState.update { it.copy(refreshRateHz = refreshHz, thermalStatusLabel = thermalLabel) }
-    }
-
-    fun setUiHidden(hidden: Boolean) {
-        _uiState.update { it.copy(isUiHidden = hidden) }
     }
 
     fun toggleUiHidden() {
@@ -1069,6 +1063,8 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        feedLoadJobs.values.forEach { it.cancel() }
+        feedLoadJobs.clear()
         progressPollerJob?.cancel()
         watchedTimerJob?.cancel()
         deferredPreloadJob?.cancel()

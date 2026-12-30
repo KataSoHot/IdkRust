@@ -230,19 +230,12 @@ pub fn query_feed(conn: &Connection, query: &FeedQuery) -> Result<Vec<VideoRecor
             if query.unwatched_only {
                 sql.push_str(" AND watched = 0");
             }
-            let mut active_folders: Vec<String> = query
+            let active_folders: Vec<String> = query
                 .folders
                 .iter()
                 .filter(|f| !f.is_empty())
                 .cloned()
                 .collect();
-            if active_folders.is_empty() {
-                if let Some(ref f) = query.folder {
-                    if !f.is_empty() {
-                        active_folders.push(f.clone());
-                    }
-                }
-            }
             if !active_folders.is_empty() {
                 let placeholders = vec!["?"; active_folders.len()].join(", ");
                 sql.push_str(&format!(" AND folder IN ({})", placeholders));
@@ -534,7 +527,6 @@ mod tests {
             &conn,
             &FeedQuery {
                 feed_type: "for_you".into(),
-                folder: None,
                 folders: vec![],
                 sort_mode: "newest".into(),
                 unwatched_only: false,
@@ -574,7 +566,6 @@ mod tests {
             &conn,
             &FeedQuery {
                 feed_type: "favorites".into(),
-                folder: None,
                 folders: vec![],
                 sort_mode: "newest".into(),
                 unwatched_only: false,
