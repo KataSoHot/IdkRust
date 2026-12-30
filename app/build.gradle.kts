@@ -9,7 +9,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.shorts.rustplayer2"
+        applicationId = "com.shorts.rustplayer"
         minSdk = 29
         targetSdk = 35
         versionCode = 3
