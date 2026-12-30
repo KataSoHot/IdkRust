@@ -71,8 +71,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -119,7 +121,7 @@ fun ZoomableVideoPage(
     playerPool: PlayerPool,
     onSetPaused: (Boolean) -> Unit,
     onToggleLike: (Boolean) -> Unit,
-    onToggleFavorite: () -> Unit,
+    onToggleFavorite: (Boolean) -> Unit,
     onBlockVideo: () -> Unit,
     onToggleUiHidden: () -> Unit,
     onOpenMore: () -> Unit,
@@ -128,6 +130,7 @@ fun ZoomableVideoPage(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
     val firstFrames by playerPool.firstFramePaths.collectAsState()
@@ -185,12 +188,42 @@ fun ZoomableVideoPage(
         }
     }
 
+    // Long-press star burst animation state
+    var starBurstOffset by remember { mutableStateOf<Offset?>(null) }
+    val starScale = remember { Animatable(0f) }
+    val starAlpha = remember { Animatable(0f) }
+
+    fun triggerStarBurst(pos: Offset) {
+        starBurstOffset = pos
+        scope.launch {
+            starScale.snapTo(0.45f)
+            starAlpha.snapTo(1f)
+            launch {
+                starScale.animateTo(1.35f, tween(200, easing = FastOutSlowInEasing))
+                starScale.animateTo(1.1f, tween(130))
+            }
+            delay(260L)
+            starAlpha.animateTo(0f, tween(220))
+            starBurstOffset = null
+        }
+    }
+
+    val latestIsActivePage by rememberUpdatedState(isActivePage)
     val latestPaused by rememberUpdatedState(isPaused)
     val latestOnSetPaused by rememberUpdatedState(onSetPaused)
     val latestOnToggleLike by rememberUpdatedState(onToggleLike)
+    val latestOnToggleFavorite by rememberUpdatedState(onToggleFavorite)
     val latestOnZoomChanged by rememberUpdatedState(onZoomStateChanged)
+    val latestHaptic by rememberUpdatedState(haptic)
 
     var pendingSingleTapJob by remember(video.filePath) { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(isActivePage) {
+        if (!isActivePage) {
+            pendingSingleTapJob?.cancel()
+            pendingSingleTapJob = null
+        }
+    }
     var lastTapTimeMs by remember(video.filePath) { mutableLongStateOf(0L) }
     var lastDoubleTapTimeMs by remember(video.filePath) { mutableLongStateOf(0L) }
 
@@ -255,17 +288,34 @@ fun ZoomableVideoPage(
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                         val downPos = firstDown.position
+                        val downTimeMs = SystemClock.uptimeMillis()
                         var movedBeyondSlop = false
                         var wasMultiTouch = false
+                        var longPressTriggered = false
                         var prevPressedCount = 1
                         var lastPos = downPos
 
+                        val longPressJob = scope.launch {
+                            delay(1500L)
+                            if (latestIsActivePage) {
+                                longPressTriggered = true
+                                pendingSingleTapJob?.cancel()
+                                pendingSingleTapJob = null
+                                lastTapTimeMs = 0L
+                                latestHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                latestOnToggleFavorite(true)
+                                triggerStarBurst(downPos)
+                            }
+                        }
+
+                        try {
                         do {
                             val event = awaitPointerEvent()
                             val pressedChanges = event.changes.filter { it.pressed }
                             val pressedCount = pressedChanges.size
 
                             if (pressedCount >= 2) {
+                                longPressJob.cancel()
                                 pendingSingleTapJob?.cancel()
                                 pendingSingleTapJob = null
                                 wasMultiTouch = true
@@ -310,8 +360,10 @@ fun ZoomableVideoPage(
                                 val delta = change.position - lastPos
                                 lastPos = change.position
 
+                                if (change.isConsumed) longPressJob.cancel()
                                 val totalDist = (change.position - downPos).getDistance()
                                 if (totalDist > touchSlop) {
+                                    longPressJob.cancel()
                                     movedBeyondSlop = true
                                 }
                                 if (scale > 1.02f && movedBeyondSlop) {
@@ -326,6 +378,9 @@ fun ZoomableVideoPage(
                             }
                             prevPressedCount = pressedCount
                         } while (pressedCount > 0)
+                        } finally {
+                            longPressJob.cancel()
+                        }
 
                         if (scale in 1.001f..1.05f) {
                             scale = 1f
@@ -335,7 +390,8 @@ fun ZoomableVideoPage(
                         }
 
                         // Clean TikTok-style gesture: double-tap NEVER pauses first!
-                        if (!wasMultiTouch && !movedBeyondSlop) {
+                        val pressDurationMs = SystemClock.uptimeMillis() - downTimeMs
+                        if (!wasMultiTouch && !movedBeyondSlop && !longPressTriggered && pressDurationMs < 400L) {
                             val now = SystemClock.uptimeMillis()
                             val isSecondTap = pendingSingleTapJob != null && (now - lastTapTimeMs) <= 230L
                             val isHeartSpam = (now - lastDoubleTapTimeMs) <= 280L
@@ -361,7 +417,9 @@ fun ZoomableVideoPage(
                                 pendingSingleTapJob = scope.launch {
                                     delay(230L)
                                     pendingSingleTapJob = null
-                                    latestOnSetPaused(!latestPaused)
+                                    if (latestIsActivePage) {
+                                        latestOnSetPaused(!latestPaused)
+                                    }
                                 }
                             }
                         }
@@ -459,6 +517,28 @@ fun ZoomableVideoPage(
             )
         }
 
+        // Floating star burst on 1.5s hold-to-favorite
+        starBurstOffset?.let { pos ->
+            Icon(
+                imageVector = Icons.Rounded.Star,
+                contentDescription = null,
+                tint = AccentGold,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (pos.x - 44.dp.toPx()).roundToInt(),
+                            (pos.y - 44.dp.toPx()).roundToInt()
+                        )
+                    }
+                    .size(88.dp)
+                    .graphicsLayer {
+                        scaleX = starScale.value
+                        scaleY = starScale.value
+                        alpha = starAlpha.value
+                    }
+            )
+        }
+
         // Full UI Overlays (fades out cleanly when Hide UI is active)
         AnimatedVisibility(
             visible = !isUiHidden,
@@ -503,7 +583,7 @@ fun ZoomableVideoPage(
                         icon = if (video.favorited) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                         label = "Favorite",
                         tint = if (video.favorited) AccentGold else Color.White,
-                        onClick = onToggleFavorite
+                        onClick = { onToggleFavorite(false) }
                     )
                     RailButton(
                         icon = Icons.Rounded.Block,

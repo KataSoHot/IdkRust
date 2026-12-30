@@ -62,6 +62,8 @@ class PlayerPool(context: Context) {
     private val _telemetry = MutableStateFlow(PlaybackTelemetry())
     val telemetry: StateFlow<PlaybackTelemetry> = _telemetry.asStateFlow()
 
+    var onExternalPause: ((String) -> Unit)? = null
+
     init {
         slots = List(3) { idx ->
             val loadControl = DefaultLoadControl.Builder()
@@ -120,6 +122,19 @@ class PlayerPool(context: Context) {
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (slot.assignedPath == activePath) {
+                        updateTelemetrySnapshot()
+                    }
+                }
+
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    val path = slot.assignedPath ?: return
+                    if (!playWhenReady &&
+                        path == activePath &&
+                        (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
+                            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
+                    ) {
+                        shouldPlayActive = false
+                        onExternalPause?.invoke(path)
                         updateTelemetrySnapshot()
                     }
                 }

@@ -56,9 +56,9 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
 
     private val sessionSeed = System.nanoTime() xor System.currentTimeMillis()
     private var forYouSeed = sessionSeed
-    private val historySeed = (sessionSeed xor 1013904223L) * -4658895280553007687L
-    private val likesSeed = (sessionSeed xor 2246822519L) * -7723592293110705685L
-    private val favoritesSeed = (sessionSeed xor 3266489917L) * 1315423911L
+    private var historySeed = (sessionSeed xor 1013904223L) * -4658895280553007687L
+    private var likesSeed = (sessionSeed xor 2246822519L) * -7723592293110705685L
+    private var favoritesSeed = (sessionSeed xor 3266489917L) * 1315423911L
     private val sessionPositions = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private fun sessionShuffle(list: List<VideoItem>, seed: Long = sessionSeed): List<VideoItem> = list.sortedBy { v ->
         var x = seed
@@ -76,6 +76,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     private var deferredPreloadJob: Job? = null
 
     init {
+        playerPool.onExternalPause = { path -> onExternalPause(path) }
         startProgressPoller()
     }
 
@@ -589,9 +590,10 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun toggleFavorite(filePath: String) {
+    fun toggleFavorite(filePath: String, forceFavoriteOnly: Boolean = false) {
         val existing = findVideoAnywhere(filePath) ?: return
-        val newFav = !existing.favorited
+        val newFav = if (forceFavoriteOnly) true else !existing.favorited
+        if (existing.favorited == newFav) return
 
         patchVideoInAllFeeds(filePath) { it.copy(favorited = newFav) }
 
@@ -779,6 +781,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             }
             if (imported >= 0) {
                 refreshMetaAndLibrary()
+                loadTabFeed(AppTab.FOR_YOU, resetPosition = false)
                 loadTabFeed(AppTab.LIKES, resetPosition = false)
                 loadTabFeed(AppTab.FAVORITES, resetPosition = false)
                 _uiState.update {
@@ -835,17 +838,33 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun reshuffleForYou() {
         sessionPositions.clear()
-        forYouSeed = System.nanoTime() xor (forYouSeed * 6364136223846793005L + 1442695040888963407L)
+        val salt = System.nanoTime()
+        forYouSeed = salt xor (forYouSeed * 6364136223846793005L + 1442695040888963407L)
+        historySeed = (salt xor 1013904223L) xor (historySeed * 6364136223846793005L + 1442695040888963407L)
+        likesSeed = (salt xor 2246822519L) xor (likesSeed * 6364136223846793005L + 1442695040888963407L)
+        favoritesSeed = (salt xor 3266489917L) xor (favoritesSeed * 6364136223846793005L + 1442695040888963407L)
         val updated = _uiState.value.settings.copy(sortMode = SortMode.RANDOM)
         saveSettings(updated)
-        _uiState.update { it.copy(settings = updated) }
+        _uiState.update { state ->
+            val resetFeeds = state.feeds.mapValues { (tab, f) ->
+                if ((tab == AppTab.LIKES || tab == AppTab.FAVORITES) && !(state.isInShortsMode && state.activeTab == tab)) {
+                    f.copy(videos = emptyList(), currentIndex = 0, savedPositionMs = 0L, userPaused = false, isLoaded = false, generation = f.generation + 1)
+                } else f
+            }
+            state.copy(settings = updated, feeds = resetFeeds)
+        }
         lastActivatedKey = null
         loadTabFeed(AppTab.FOR_YOU, resetPosition = true)
+        val active = _uiState.value.activeTab
+        if (_uiState.value.isInShortsMode && (active == AppTab.LIKES || active == AppTab.FAVORITES)) {
+            loadTabFeed(active, resetPosition = true)
+        }
+        viewModelScope.launch { refreshMetaAndLibrary() }
         _uiState.update {
             it.copy(
                 snackbar = SnackbarEvent(
                     id = System.currentTimeMillis(),
-                    message = "Shuffled with OS entropy"
+                    message = "All feeds reshuffled"
                 )
             )
         }
@@ -908,6 +927,22 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         }
         sessionPositions[current.filePath] = pos
         patchVideoInAllFeeds(current.filePath) { it.copy(lastPositionMs = pos) }
+    }
+
+    private fun onExternalPause(filePath: String) {
+        val state = _uiState.value
+        val tab = state.activeTab
+        if (!state.isInShortsMode || tab == AppTab.LIBRARY) return
+        val feed = state.feeds[tab] ?: return
+        val current = feed.currentVideo ?: return
+        if (current.filePath != filePath || feed.userPaused) return
+        val pos = playerPool.getCurrentPosition(filePath)
+        watchedTimerJob?.cancel()
+        sessionPositions[filePath] = pos
+        _uiState.update { st ->
+            val cur = st.feeds[tab] ?: return@update st
+            st.copy(feeds = st.feeds + (tab to cur.copy(userPaused = true, savedPositionMs = pos)))
+        }
     }
 
     fun onAppPaused() {

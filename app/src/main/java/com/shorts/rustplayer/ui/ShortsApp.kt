@@ -250,7 +250,7 @@ fun ShortsApp(
                                         playerPool = viewModel.playerPool,
                                         onSetPaused = { paused -> viewModel.setPaused(paused) },
                                         onToggleLike = { forceLike -> viewModel.toggleLike(video.filePath, forceLike) },
-                                        onToggleFavorite = { viewModel.toggleFavorite(video.filePath) },
+                                        onToggleFavorite = { forceFav -> viewModel.toggleFavorite(video.filePath, forceFav) },
                                         onBlockVideo = { viewModel.hideVideo(video.filePath) },
                                         onToggleUiHidden = { viewModel.toggleUiHidden() },
                                         onOpenMore = { showMoreSheet = true },
