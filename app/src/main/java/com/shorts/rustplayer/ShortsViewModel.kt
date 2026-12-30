@@ -55,8 +55,9 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
     private val sessionSeed = System.nanoTime() xor System.currentTimeMillis()
-    private fun sessionShuffle(list: List<VideoItem>): List<VideoItem> = list.sortedBy { v ->
-        var x = sessionSeed
+    private var forYouSeed = sessionSeed
+    private fun sessionShuffle(list: List<VideoItem>, seed: Long = sessionSeed): List<VideoItem> = list.sortedBy { v ->
+        var x = seed
         for (c in v.filePath) x = (x * 1315423911L) xor c.code.toLong()
         x = (x xor (x ushr 30)) * -4658895280553007687L
         x = (x xor (x ushr 27)) * -7723592293110705685L
@@ -190,12 +191,16 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 val raw = RustBridge.queryFeed(
                     feedType = tab.feedKey,
                     folders = if (tab == AppTab.FOR_YOU) s.selectedFolders else emptySet(),
-                    sortMode = sortToUse,
+                    sortMode = if (tab == AppTab.FOR_YOU && sortToUse == SortMode.RANDOM) SortMode.NEWEST else sortToUse,
                     unwatchedOnly = if (tab == AppTab.FOR_YOU) s.unwatchedOnly else false,
                     portraitOnly = if (tab == AppTab.FOR_YOU) s.portraitOnly else false,
                     maxDurationMs = if (tab == AppTab.FOR_YOU) s.maxDurationMs else 0L
                 )
-                if (tab == AppTab.LIKES || tab == AppTab.FAVORITES) sessionShuffle(filterByFolders(raw, s.selectedFolders)) else raw
+                when {
+                    tab == AppTab.LIKES || tab == AppTab.FAVORITES -> sessionShuffle(filterByFolders(raw, s.selectedFolders))
+                    tab == AppTab.FOR_YOU && sortToUse == SortMode.RANDOM -> sessionShuffle(raw, forYouSeed)
+                    else -> raw
+                }
             }
 
             _uiState.update { state ->
@@ -825,6 +830,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun reshuffleForYou() {
+        forYouSeed = System.nanoTime() xor (forYouSeed * 6364136223846793005L + 1442695040888963407L)
         val updated = _uiState.value.settings.copy(sortMode = SortMode.RANDOM)
         saveSettings(updated)
         _uiState.update { it.copy(settings = updated) }
