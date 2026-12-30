@@ -62,6 +62,8 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         x = (x xor (x ushr 27)) * -7723592293110705685L
         x xor (x ushr 31)
     }
+    private fun filterByFolders(list: List<VideoItem>, folders: Set<String>): List<VideoItem> =
+        if (folders.isEmpty()) list else list.filter { it.folder in folders }
     private var dbReady = false
     private var lastActivatedKey: Pair<AppTab, String>? = null
     private var progressPollerJob: Job? = null
@@ -148,9 +150,9 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         val (folders, stats, history, likes, favs, hidden) = withContext(Dispatchers.IO) {
             val f = RustBridge.getFolders(s.portraitOnly, s.maxDurationMs)
             val st = RustBridge.getStats(s.maxDurationMs)
-            val h = sessionShuffle(RustBridge.queryFeed(feedType = "history", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L))
-            val l = sessionShuffle(RustBridge.queryFeed(feedType = "likes", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L))
-            val fv = sessionShuffle(RustBridge.queryFeed(feedType = "favorites", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L))
+            val h = sessionShuffle(filterByFolders(RustBridge.queryFeed(feedType = "history", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L), s.selectedFolders))
+            val l = sessionShuffle(filterByFolders(RustBridge.queryFeed(feedType = "likes", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L), s.selectedFolders))
+            val fv = sessionShuffle(filterByFolders(RustBridge.queryFeed(feedType = "favorites", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L), s.selectedFolders))
             val hd = RustBridge.queryFeed(feedType = "hidden", portraitOnly = false, maxDurationMs = 0L)
             Tuple6(f, st, h, l, fv, hd)
         }
@@ -193,7 +195,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                     portraitOnly = if (tab == AppTab.FOR_YOU) s.portraitOnly else false,
                     maxDurationMs = if (tab == AppTab.FOR_YOU) s.maxDurationMs else 0L
                 )
-                if (tab == AppTab.LIKES || tab == AppTab.FAVORITES) sessionShuffle(raw) else raw
+                if (tab == AppTab.LIKES || tab == AppTab.FAVORITES) sessionShuffle(filterByFolders(raw, s.selectedFolders)) else raw
             }
 
             _uiState.update { state ->
@@ -786,15 +788,31 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateSettings(transform: (FilterSettings) -> FilterSettings, reloadForYou: Boolean) {
-        val updated = transform(_uiState.value.settings)
+        val prev = _uiState.value.settings
+        val updated = transform(prev)
+        val foldersChanged = updated.selectedFolders != prev.selectedFolders
         saveSettings(updated)
-        _uiState.update { it.copy(settings = updated) }
+        _uiState.update { state ->
+            val nextFeeds = if (foldersChanged) {
+                state.feeds.mapValues { (tab, f) ->
+                    if ((tab == AppTab.LIKES || tab == AppTab.FAVORITES) && !(state.isInShortsMode && state.activeTab == tab)) {
+                        f.copy(videos = emptyList(), currentIndex = 0, savedPositionMs = 0L, userPaused = false, isLoaded = false, generation = f.generation + 1)
+                    } else f
+                }
+            } else state.feeds
+            state.copy(settings = updated, feeds = nextFeeds)
+        }
         playerPool.setSpeed(updated.playbackSpeed)
         viewModelScope.launch {
             refreshMetaAndLibrary()
             if (reloadForYou) {
                 lastActivatedKey = null
                 loadTabFeed(AppTab.FOR_YOU, resetPosition = true)
+            }
+            val active = _uiState.value.activeTab
+            if (foldersChanged && _uiState.value.isInShortsMode && (active == AppTab.LIKES || active == AppTab.FAVORITES)) {
+                lastActivatedKey = null
+                loadTabFeed(active, resetPosition = true)
             }
         }
     }
