@@ -446,14 +446,8 @@ pub fn export_backup(conn: &Connection) -> Result<String> {
 }
 
 pub fn import_backup(conn: &mut Connection, json_str: &str) -> Result<usize> {
-    let parsed: serde_json::Value = match serde_json::from_str(json_str) {
-        Ok(v) => v,
-        Err(_) => return Ok(0),
-    };
-    let arr = match parsed.as_array() {
-        Some(a) => a,
-        None => return Ok(0),
-    };
+    let parsed: serde_json::Value = serde_json::from_str(json_str).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let arr = parsed.as_array().ok_or_else(|| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, "Backup JSON must be an array"))))?;
     let tx = conn.transaction()?;
     let mut count = 0usize;
     {
@@ -598,5 +592,13 @@ mod tests {
         assert!(favs[0].liked);
         assert!(favs[0].watched);
         assert_eq!(favs[0].last_watched_at, 555_555);
+    }
+
+    #[test]
+    fn import_backup_rejects_malformed_and_non_array_json() {
+        let mut conn = mem_db();
+        assert!(import_backup(&mut conn, "{not json").is_err());
+        assert!(import_backup(&mut conn, r#"{"file_path":"a.mp4"}"#).is_err());
+        assert_eq!(import_backup(&mut conn, "[]").unwrap(), 0);
     }
 }

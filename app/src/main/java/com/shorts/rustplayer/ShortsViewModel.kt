@@ -713,25 +713,42 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
 
     fun unhideVideo(filePath: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                RustBridge.setHidden(filePath, false)
-            }
+            withContext(Dispatchers.IO) { RustBridge.setHidden(filePath, false) }
             refreshMetaAndLibrary()
-            loadTabFeed(AppTab.FOR_YOU, resetPosition = false)
-            if (_uiState.value.feeds[AppTab.LIKES]?.isLoaded == true) {
-                loadTabFeed(AppTab.LIKES, resetPosition = false)
+            val tabs = buildList {
+                add(AppTab.FOR_YOU)
+                if (_uiState.value.feeds[AppTab.LIKES]?.isLoaded == true) add(AppTab.LIKES)
+                if (_uiState.value.feeds[AppTab.FAVORITES]?.isLoaded == true) add(AppTab.FAVORITES)
             }
-            if (_uiState.value.feeds[AppTab.FAVORITES]?.isLoaded == true) {
-                loadTabFeed(AppTab.FAVORITES, resetPosition = false)
+            for (tab in tabs) {
+                val st = _uiState.value
+                val prev = st.feeds[tab]
+                val active = st.isInShortsMode && st.activeTab == tab
+                val av = prev?.currentVideo
+                if (active && prev != null && av != null && av.filePath != filePath) {
+                    val s = st.settings
+                    val item = withContext(Dispatchers.IO) {
+                        val raw = RustBridge.queryFeed(tab.feedKey, if (tab == AppTab.FOR_YOU) s.selectedFolders else emptySet(), SortMode.NEWEST, if (tab == AppTab.FOR_YOU) s.unwatchedOnly else false, if (tab == AppTab.FOR_YOU) s.portraitOnly else false, if (tab == AppTab.FOR_YOU) s.maxDurationMs else 0L)
+                        (if (tab == AppTab.FOR_YOU) raw else filterByFolders(raw, s.selectedFolders)).firstOrNull { it.filePath == filePath }
+                    }
+                    if (item != null) {
+                        var inserted = false
+                        _uiState.update { state ->
+                            inserted = false
+                            val cur = state.feeds[tab] ?: return@update state
+                            if (cur.videos.any { it.filePath == filePath }) return@update state
+                            val pos = (cur.currentIndex + 1).coerceIn(0, cur.videos.size)
+                            inserted = true
+                            state.copy(feeds = state.feeds + (tab to cur.copy(videos = cur.videos.toMutableList().apply { add(pos, item) })))
+                        }
+                        if (inserted && _uiState.value.isInShortsMode && _uiState.value.activeTab == tab) activateActiveTabVideo(forceSeek = false, preloadNeighbors = true)
+                    }
+                } else {
+                    if (active) saveCurrentPlaybackPosition(tab)
+                    loadTabFeed(tab, resetPosition = false)
+                }
             }
-            _uiState.update {
-                it.copy(
-                    snackbar = SnackbarEvent(
-                        id = System.currentTimeMillis(),
-                        message = "Video restored"
-                    )
-                )
-            }
+            _uiState.update { it.copy(snackbar = SnackbarEvent(id = System.currentTimeMillis(), message = "Video restored")) }
         }
     }
 
@@ -985,7 +1002,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         progressPollerJob = viewModelScope.launch {
             while (isActive) {
                 val st = _uiState.value
-                if (st.isInShortsMode && st.activeTab != AppTab.LIBRARY && !st.activeFeed.userPaused) {
+                if (st.isInShortsMode && st.activeTab != AppTab.LIBRARY && st.activeFeed.currentVideo != null && !st.activeFeed.userPaused) {
                     playerPool.pollActiveProgress()
                     delay(33L)
                 } else {

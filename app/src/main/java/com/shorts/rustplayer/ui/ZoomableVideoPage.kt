@@ -51,8 +51,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,6 +111,8 @@ private val SoftTextShadow = Shadow(
     offset = Offset(0f, 1.5f),
     blurRadius = 4f
 )
+
+private class BurstEffect(val id: Long, val offset: Offset, val isStar: Boolean) { val scale = Animatable(0.45f); val alpha = Animatable(1f) }
 
 @Composable
 fun ZoomableVideoPage(
@@ -168,43 +172,17 @@ fun ZoomableVideoPage(
         }
     }
 
-    // Double-tap heart burst animation state
-    var heartBurstOffset by remember { mutableStateOf<Offset?>(null) }
-    val heartScale = remember { Animatable(0f) }
-    val heartAlpha = remember { Animatable(0f) }
-
-    fun triggerHeartBurst(pos: Offset) {
-        heartBurstOffset = pos
+    val bursts = remember(video.filePath) { mutableStateListOf<BurstEffect>() }
+    var nextBurstId by remember(video.filePath) { mutableLongStateOf(0L) }
+    fun triggerBurst(pos: Offset, isStar: Boolean) {
+        val e = BurstEffect(++nextBurstId, pos, isStar)
+        bursts.add(e)
         scope.launch {
-            heartScale.snapTo(0.45f)
-            heartAlpha.snapTo(1f)
-            launch {
-                heartScale.animateTo(1.35f, tween(200, easing = FastOutSlowInEasing))
-                heartScale.animateTo(1.1f, tween(130))
-            }
-            delay(260L)
-            heartAlpha.animateTo(0f, tween(220))
-            heartBurstOffset = null
-        }
-    }
-
-    // Long-press star burst animation state
-    var starBurstOffset by remember { mutableStateOf<Offset?>(null) }
-    val starScale = remember { Animatable(0f) }
-    val starAlpha = remember { Animatable(0f) }
-
-    fun triggerStarBurst(pos: Offset) {
-        starBurstOffset = pos
-        scope.launch {
-            starScale.snapTo(0.45f)
-            starAlpha.snapTo(1f)
-            launch {
-                starScale.animateTo(1.35f, tween(200, easing = FastOutSlowInEasing))
-                starScale.animateTo(1.1f, tween(130))
-            }
-            delay(260L)
-            starAlpha.animateTo(0f, tween(220))
-            starBurstOffset = null
+            try {
+                launch { e.scale.animateTo(1.35f, tween(200, easing = FastOutSlowInEasing)); e.scale.animateTo(1.1f, tween(130)) }
+                delay(260L)
+                e.alpha.animateTo(0f, tween(220))
+            } finally { bursts.remove(e) }
         }
     }
 
@@ -307,7 +285,7 @@ fun ZoomableVideoPage(
                                 lastTapTimeMs = 0L
                                 latestHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 latestOnToggleFavorite(true)
-                                triggerStarBurst(downPos)
+                                triggerBurst(downPos, true)
                             }
                         }
 
@@ -412,7 +390,7 @@ fun ZoomableVideoPage(
                                 } else {
                                     lastDoubleTapTimeMs = now
                                     latestOnToggleLike(true)
-                                    triggerHeartBurst(downPos)
+                                    triggerBurst(downPos, false)
                                 }
                             } else {
                                 lastTapTimeMs = now
@@ -498,48 +476,15 @@ fun ZoomableVideoPage(
             }
         }
 
-        // Floating heart burst on double-tap
-        heartBurstOffset?.let { pos ->
-            Icon(
-                imageVector = Icons.Rounded.Favorite,
-                contentDescription = null,
-                tint = AccentRose,
-                modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            (pos.x - 44.dp.toPx()).roundToInt(),
-                            (pos.y - 44.dp.toPx()).roundToInt()
-                        )
-                    }
-                    .size(88.dp)
-                    .graphicsLayer {
-                        scaleX = heartScale.value
-                        scaleY = heartScale.value
-                        alpha = heartAlpha.value
-                    }
-            )
-        }
-
-        // Floating star burst on 0.75s hold-to-favorite
-        starBurstOffset?.let { pos ->
-            Icon(
-                imageVector = Icons.Rounded.Star,
-                contentDescription = null,
-                tint = AccentGold,
-                modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            (pos.x - 44.dp.toPx()).roundToInt(),
-                            (pos.y - 44.dp.toPx()).roundToInt()
-                        )
-                    }
-                    .size(88.dp)
-                    .graphicsLayer {
-                        scaleX = starScale.value
-                        scaleY = starScale.value
-                        alpha = starAlpha.value
-                    }
-            )
+        bursts.forEach { b ->
+            key(b.id) {
+                Icon(
+                    imageVector = if (b.isStar) Icons.Rounded.Star else Icons.Rounded.Favorite,
+                    contentDescription = null,
+                    tint = if (b.isStar) AccentGold else AccentRose,
+                    modifier = Modifier.offset { IntOffset((b.offset.x - 44.dp.toPx()).roundToInt(), (b.offset.y - 44.dp.toPx()).roundToInt()) }.size(88.dp).graphicsLayer { scaleX = b.scale.value; scaleY = b.scale.value; alpha = b.alpha.value }
+                )
+            }
         }
 
         // Full UI Overlays (fades out cleanly when Hide UI is active)

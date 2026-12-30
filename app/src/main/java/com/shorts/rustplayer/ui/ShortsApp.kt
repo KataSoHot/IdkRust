@@ -366,11 +366,12 @@ fun ShortsApp(
                             },
                             onDeleteVideo = {
                                 val t = activeVideo
-                                if (!File(t.filePath).exists()) viewModel.onVideoDeleted(t.filePath)
+                                val u = Uri.parse(t.uri)
+                                val exists = try { context.contentResolver.query(u, arrayOf(MediaStore.Video.Media._ID), null, null, null)?.use { it.moveToFirst() } == true } catch (_: Exception) { File(t.filePath).exists() }
+                                if (!exists) viewModel.onVideoDeleted(t.filePath)
                                 else {
                                     val wasPaused = uiState.feeds[uiState.activeTab]?.userPaused == true
                                     viewModel.setPaused(true)
-                                    val u = Uri.parse(t.uri)
                                     try {
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                             pendingDeletePath = t.filePath

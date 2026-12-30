@@ -157,7 +157,7 @@ class PlayerPool(context: Context) {
                     droppedFrames: Int,
                     elapsedMs: Long
                 ) {
-                    if (droppedFrames > 0) {
+                    if (droppedFrames > 0 && slot.assignedPath == activePath) {
                         val cur = _telemetry.value
                         _telemetry.value = cur.copy(droppedFrames = cur.droppedFrames + droppedFrames)
                         Log.d("RustShortsPerf", "Dropped $droppedFrames frames in ${elapsedMs}ms")
@@ -188,6 +188,7 @@ class PlayerPool(context: Context) {
         if (current == null) {
             pauseAll()
             activePath = null
+            _telemetry.value = PlaybackTelemetry()
             return
         }
 
@@ -246,7 +247,9 @@ class PlayerPool(context: Context) {
             slot.player.playWhenReady = false
         }
 
+        val activeChanged = (activePath != current.filePath)
         activePath = current.filePath
+        if (activeChanged) _telemetry.value = PlaybackTelemetry()
 
         // Pause non-current slots first so only one slot holds audio focus
         for ((path, slot) in assignedMap) {
@@ -486,14 +489,14 @@ class PlayerPool(context: Context) {
         val slot = if (path != null) slots.firstOrNull { it.assignedPath == path } else null
         val cur = _telemetry.value
         if (slot == null) {
-            if (cur.isPlaying) {
-                _telemetry.value = cur.copy(isPlaying = false)
+            if (cur.isPlaying || cur.activeDurationMs != 0L || cur.activePositionMs != 0L) {
+                _telemetry.value = cur.copy(isPlaying = false, activePositionMs = 0L, activeDurationMs = 0L)
             }
             return
         }
         val pos = slot.player.currentPosition.coerceAtLeast(0L)
-        val dur = slot.player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: cur.activeDurationMs
-        val decoded = slot.player.videoDecoderCounters?.renderedOutputBufferCount?.toLong() ?: cur.decodedFrames
+        val dur = slot.player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
+        val decoded = slot.player.videoDecoderCounters?.renderedOutputBufferCount?.toLong() ?: 0L
         _telemetry.value = cur.copy(
             decodedFrames = decoded,
             activePositionMs = pos,

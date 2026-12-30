@@ -612,7 +612,7 @@ fun SettingsScreen(
 
         SettingsCard(title = "Backup") {
             Text(
-                text = "Save likes, favorites, history & blocked list to a JSON file before updating the APK.",
+                text = "Save likes, favorites, history & blocked list to a JSON file for moving devices or keeping an extra copy.",
                 color = MutedText,
                 fontSize = 12.sp
             )
