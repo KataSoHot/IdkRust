@@ -289,6 +289,9 @@ fun ZoomableVideoPage(
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                         val downPos = firstDown.position
                         val downTimeMs = SystemClock.uptimeMillis()
+                        val hadPendingSingleTap = pendingSingleTapJob != null && (downTimeMs - lastTapTimeMs) <= 230L
+                        pendingSingleTapJob?.cancel()
+                        pendingSingleTapJob = null
                         var movedBeyondSlop = false
                         var wasMultiTouch = false
                         var longPressTriggered = false
@@ -393,7 +396,7 @@ fun ZoomableVideoPage(
                         val pressDurationMs = SystemClock.uptimeMillis() - downTimeMs
                         if (!wasMultiTouch && !movedBeyondSlop && !longPressTriggered && pressDurationMs < 400L) {
                             val now = SystemClock.uptimeMillis()
-                            val isSecondTap = pendingSingleTapJob != null && (now - lastTapTimeMs) <= 230L
+                            val isSecondTap = hadPendingSingleTap
                             val isHeartSpam = (now - lastDoubleTapTimeMs) <= 280L
 
                             if (isSecondTap || isHeartSpam) {
