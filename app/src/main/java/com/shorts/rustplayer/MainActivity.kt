@@ -17,7 +17,12 @@ import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.shorts.rustplayer.ui.ShortsApp
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -37,7 +42,25 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
 
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.uiState
+                    .map { st ->
+                        st.isInShortsMode &&
+                            st.activeTab != AppTab.LIBRARY &&
+                            st.activeFeed.currentVideo != null &&
+                            !st.activeFeed.userPaused
+                    }
+                    .distinctUntilChanged()
+                    .collect { keepOn ->
+                        if (keepOn) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
+            }
+        }
         val refreshHz = requestHighestRefreshRate()
         val thermal = registerThermalMonitor()
         viewModel.updateDisplayTelemetry(refreshHz, thermal)

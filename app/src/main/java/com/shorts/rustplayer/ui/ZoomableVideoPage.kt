@@ -520,7 +520,7 @@ fun ZoomableVideoPage(
             )
         }
 
-        // Floating star burst on 1.5s hold-to-favorite
+        // Floating star burst on 0.75s hold-to-favorite
         starBurstOffset?.let { pos ->
             Icon(
                 imageVector = Icons.Rounded.Star,

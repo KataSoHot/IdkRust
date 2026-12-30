@@ -661,11 +661,12 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                         idx < f.currentIndex -> (f.currentIndex - 1).coerceAtLeast(0)
                         else -> f.currentIndex.coerceAtMost(newList.lastIndex)
                     }
+                    val resetCurrent = newList.isEmpty() || idx == f.currentIndex
                     f.copy(
                         videos = newList,
                         currentIndex = newIdx,
-                        savedPositionMs = 0L,
-                        userPaused = false,
+                        savedPositionMs = if (resetCurrent) 0L else f.savedPositionMs,
+                        userPaused = if (resetCurrent) false else f.userPaused,
                         generation = f.generation + 1
                     )
                 }
@@ -717,6 +718,12 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             }
             refreshMetaAndLibrary()
             loadTabFeed(AppTab.FOR_YOU, resetPosition = false)
+            if (_uiState.value.feeds[AppTab.LIKES]?.isLoaded == true) {
+                loadTabFeed(AppTab.LIKES, resetPosition = false)
+            }
+            if (_uiState.value.feeds[AppTab.FAVORITES]?.isLoaded == true) {
+                loadTabFeed(AppTab.FAVORITES, resetPosition = false)
+            }
             _uiState.update {
                 it.copy(
                     snackbar = SnackbarEvent(
@@ -956,10 +963,13 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         }
         watchedTimerJob?.cancel()
         deferredPreloadJob?.cancel()
+        progressPollerJob?.cancel()
+        progressPollerJob = null
         playerPool.pauseAll()
     }
 
     fun onAppResumed() {
+        startProgressPoller()
         val state = _uiState.value
         if (state.isInShortsMode && state.activeTab != AppTab.LIBRARY && state.activeFeed.currentVideo != null) {
             val shouldPlay = !state.activeFeed.userPaused
@@ -974,10 +984,13 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         progressPollerJob?.cancel()
         progressPollerJob = viewModelScope.launch {
             while (isActive) {
-                if (_uiState.value.isInShortsMode && _uiState.value.activeTab != AppTab.LIBRARY) {
+                val st = _uiState.value
+                if (st.isInShortsMode && st.activeTab != AppTab.LIBRARY && !st.activeFeed.userPaused) {
                     playerPool.pollActiveProgress()
+                    delay(33L)
+                } else {
+                    delay(120L)
                 }
-                delay(33L)
             }
         }
     }

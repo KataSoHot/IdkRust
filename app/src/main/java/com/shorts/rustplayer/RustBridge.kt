@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * JNI bridge to the Rust SQLite + OsRng shuffle core.
+ * JNI bridge to the Rust SQLite core.
  * Videos are uniquely identified by their normalized `filePath` so moving or hiding
  * folders and returning them to the same path restores likes, favorites, and history.
  */

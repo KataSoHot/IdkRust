@@ -315,6 +315,22 @@ class PlayerPool(context: Context) {
             }
         }
 
+        installSurfaceListener(filePath, textureView)
+
+        if (owner != null && textureView.isAvailable) {
+            val attachedFresh = attachViewOnce(owner, textureView)
+            if (filePath == activePath) {
+                owner.player.playbackParameters = PlaybackParameters(currentSpeed)
+                owner.player.playWhenReady = shouldPlayActive
+                if (!shouldPlayActive && attachedFresh && owner.player.playbackState == Player.STATE_READY) {
+                    owner.player.seekTo(owner.player.currentPosition.coerceAtLeast(0L))
+                }
+                updateTelemetrySnapshot()
+            }
+        }
+    }
+
+    private fun installSurfaceListener(filePath: String, textureView: TextureView) {
         textureView.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                 val slot = slots.firstOrNull { it.assignedPath == filePath } ?: return
@@ -350,18 +366,6 @@ class PlayerPool(context: Context) {
                 if (filePath !in _firstFramePaths.value) {
                     _firstFramePaths.value = _firstFramePaths.value + filePath
                 }
-            }
-        }
-
-        if (owner != null && textureView.isAvailable) {
-            val attachedFresh = attachViewOnce(owner, textureView)
-            if (filePath == activePath) {
-                owner.player.playbackParameters = PlaybackParameters(currentSpeed)
-                owner.player.playWhenReady = shouldPlayActive
-                if (!shouldPlayActive && attachedFresh && owner.player.playbackState == Player.STATE_READY) {
-                    owner.player.seekTo(owner.player.currentPosition.coerceAtLeast(0L))
-                }
-                updateTelemetrySnapshot()
             }
         }
     }
@@ -459,6 +463,15 @@ class PlayerPool(context: Context) {
                 slot.player.seekTo(slot.player.currentPosition.coerceAtLeast(0L))
             }
         } else {
+            if (tv != null && slot.boundViewRef?.get() === tv) {
+                slot.player.clearVideoTextureView(tv)
+                slot.boundViewRef = null
+                slot.boundSurfaceRef = null
+                if (path in _firstFramePaths.value) {
+                    _firstFramePaths.value = _firstFramePaths.value - path
+                }
+                installSurfaceListener(path, tv)
+            }
             slot.player.playWhenReady = false
         }
         updateTelemetrySnapshot()
