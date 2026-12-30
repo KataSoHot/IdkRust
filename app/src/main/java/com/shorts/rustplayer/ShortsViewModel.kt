@@ -56,6 +56,9 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
 
     private val sessionSeed = System.nanoTime() xor System.currentTimeMillis()
     private var forYouSeed = sessionSeed
+    private val historySeed = (sessionSeed xor 1013904223L) * -4658895280553007687L
+    private val likesSeed = (sessionSeed xor 2246822519L) * -7723592293110705685L
+    private val favoritesSeed = (sessionSeed xor 3266489917L) * 1315423911L
     private fun sessionShuffle(list: List<VideoItem>, seed: Long = sessionSeed): List<VideoItem> = list.sortedBy { v ->
         var x = seed
         for (c in v.filePath) x = (x * 1315423911L) xor c.code.toLong()
@@ -151,9 +154,9 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         val (folders, stats, history, likes, favs, hidden) = withContext(Dispatchers.IO) {
             val f = RustBridge.getFolders(s.portraitOnly, s.maxDurationMs)
             val st = RustBridge.getStats(s.maxDurationMs)
-            val h = sessionShuffle(filterByFolders(RustBridge.queryFeed(feedType = "history", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L), s.selectedFolders))
-            val l = sessionShuffle(filterByFolders(RustBridge.queryFeed(feedType = "likes", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L), s.selectedFolders))
-            val fv = sessionShuffle(filterByFolders(RustBridge.queryFeed(feedType = "favorites", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L), s.selectedFolders))
+            val h = sessionShuffle(filterByFolders(RustBridge.queryFeed(feedType = "history", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L), s.selectedFolders), historySeed)
+            val l = sessionShuffle(filterByFolders(RustBridge.queryFeed(feedType = "likes", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L), s.selectedFolders), likesSeed)
+            val fv = sessionShuffle(filterByFolders(RustBridge.queryFeed(feedType = "favorites", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L), s.selectedFolders), favoritesSeed)
             val hd = RustBridge.queryFeed(feedType = "hidden", portraitOnly = false, maxDurationMs = 0L)
             Tuple6(f, st, h, l, fv, hd)
         }
@@ -197,7 +200,8 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                     maxDurationMs = if (tab == AppTab.FOR_YOU) s.maxDurationMs else 0L
                 )
                 when {
-                    tab == AppTab.LIKES || tab == AppTab.FAVORITES -> sessionShuffle(filterByFolders(raw, s.selectedFolders))
+                    tab == AppTab.LIKES -> sessionShuffle(filterByFolders(raw, s.selectedFolders), likesSeed)
+                    tab == AppTab.FAVORITES -> sessionShuffle(filterByFolders(raw, s.selectedFolders), favoritesSeed)
                     tab == AppTab.FOR_YOU && sortToUse == SortMode.RANDOM -> sessionShuffle(raw, forYouSeed)
                     else -> raw
                 }
