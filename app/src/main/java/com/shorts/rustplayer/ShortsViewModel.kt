@@ -10,10 +10,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 data class UiState(
@@ -492,7 +494,9 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         if (!preloadNeighbors) {
             val expectedPath = current.filePath
             deferredPreloadJob = viewModelScope.launch {
-                delay(250L)
+                withTimeoutOrNull(800L) {
+                    playerPool.firstFramePaths.first { expectedPath in it }
+                }
                 val st = _uiState.value
                 if (st.isInShortsMode && st.activeTab == tab && st.feeds[tab]?.currentVideo?.filePath == expectedPath) {
                     activateActiveTabVideo(forceSeek = false, preloadNeighbors = true)

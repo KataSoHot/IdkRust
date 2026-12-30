@@ -252,7 +252,7 @@ class PlayerPool(context: Context) {
         for ((path, slot) in assignedMap) {
             if (path != current.filePath) {
                 slot.player.playWhenReady = false
-                mountedViews[path]?.get()?.let { tv ->
+                mountedViews[path]?.get()?.takeIf { it.isAvailable }?.let { tv ->
                     attachViewOnce(slot, tv)
                 }
             }
@@ -283,9 +283,6 @@ class PlayerPool(context: Context) {
                     currentSlot.player.seekTo(currentSlot.player.currentPosition.coerceAtLeast(0L))
                 }
             } else {
-                if (tv != null) {
-                    attachViewOnce(currentSlot, tv)
-                }
                 currentSlot.player.playWhenReady = false
             }
         }
@@ -356,9 +353,9 @@ class PlayerPool(context: Context) {
             }
         }
 
-        if (owner != null) {
+        if (owner != null && textureView.isAvailable) {
             val attachedFresh = attachViewOnce(owner, textureView)
-            if (filePath == activePath && textureView.isAvailable) {
+            if (filePath == activePath) {
                 owner.player.playbackParameters = PlaybackParameters(currentSpeed)
                 owner.player.playWhenReady = shouldPlayActive
                 if (!shouldPlayActive && attachedFresh && owner.player.playbackState == Player.STATE_READY) {
@@ -378,6 +375,9 @@ class PlayerPool(context: Context) {
             owner.player.clearVideoTextureView(textureView)
             owner.boundViewRef = null
             owner.boundSurfaceRef = null
+        }
+        if (filePath in _firstFramePaths.value) {
+            _firstFramePaths.value = _firstFramePaths.value - filePath
         }
     }
 
