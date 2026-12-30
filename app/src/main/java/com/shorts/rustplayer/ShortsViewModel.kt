@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import kotlin.math.ln
 
 data class UiState(
     val hasPermission: Boolean = false,
@@ -68,6 +69,32 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         x = (x xor (x ushr 30)) * -4658895280553007687L
         x = (x xor (x ushr 27)) * -7723592293110705685L
         x xor (x ushr 31)
+    }
+    private fun smartShuffle(list: List<VideoItem>, seed: Long): List<VideoItem> {
+        val nowMs = System.currentTimeMillis()
+        return list.map { v ->
+            var x = seed
+            for (c in v.filePath) x = (x * 1315423911L) xor c.code.toLong()
+            x = (x xor (x ushr 30)) * -4658895280553007687L
+            x = (x xor (x ushr 27)) * -7723592293110705685L
+            x = x xor (x ushr 31)
+            val u = ((x ushr 12) + 1L).toDouble() / ((1L shl 52) + 1L).toDouble()
+            val recency = when {
+                !v.watched && v.lastWatchedAt <= 0L -> 1.0
+                v.lastWatchedAt <= 0L -> 0.5
+                else -> {
+                    val hrs = (nowMs - v.lastWatchedAt).coerceAtLeast(0L) / 3_600_000.0
+                    when {
+                        hrs < 24.0 -> 0.08
+                        hrs < 168.0 -> 0.25
+                        hrs < 720.0 -> 0.55
+                        else -> 0.85
+                    }
+                }
+            }
+            val freq = 1.0 / (1.0 + 0.15 * (v.watchCount - 1L).coerceIn(0L, 10L))
+            v to (-ln(u) / (recency * freq).coerceAtLeast(0.01))
+        }.sortedBy { it.second }.map { it.first }
     }
     private fun filterByFolders(list: List<VideoItem>, folders: Set<String>): List<VideoItem> =
         if (folders.isEmpty()) list else list.filter { it.folder in folders }
@@ -210,9 +237,9 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                     maxDurationMs = if (tab == AppTab.FOR_YOU) s.maxDurationMs else 0L
                 )
                 when {
-                    tab == AppTab.LIKES -> sessionShuffle(filterByFolders(raw, s.selectedFolders), likesSeed)
-                    tab == AppTab.FAVORITES -> sessionShuffle(filterByFolders(raw, s.selectedFolders), favoritesSeed)
-                    tab == AppTab.FOR_YOU && sortToUse == SortMode.RANDOM -> sessionShuffle(raw, forYouSeed)
+                    tab == AppTab.LIKES -> smartShuffle(filterByFolders(raw, s.selectedFolders), likesSeed)
+                    tab == AppTab.FAVORITES -> smartShuffle(filterByFolders(raw, s.selectedFolders), favoritesSeed)
+                    tab == AppTab.FOR_YOU && sortToUse == SortMode.RANDOM -> smartShuffle(raw, forYouSeed)
                     else -> raw
                 }
             }
