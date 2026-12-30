@@ -177,6 +177,13 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             if (forceRescan || currentForYou == null || !currentForYou.isLoaded) {
                 loadTabFeed(AppTab.FOR_YOU, resetPosition = forceRescan)
             }
+            if (forceRescan) {
+                for (tab in listOf(AppTab.LIKES, AppTab.FAVORITES)) {
+                    if (_uiState.value.feeds[tab]?.isLoaded == true) {
+                        loadTabFeed(tab, resetPosition = false)
+                    }
+                }
+            }
             _uiState.update { it.copy(isScanning = false) }
         }
     }
