@@ -349,7 +349,7 @@ pub fn get_folders(
     if max_duration_ms > 0 {
         sql.push_str(" AND duration_ms > 0 AND duration_ms <= ?1");
     }
-    sql.push_str(" GROUP BY folder ORDER BY cnt DESC, folder ASC");
+    sql.push_str(" GROUP BY folder ORDER BY folder COLLATE NOCASE ASC");
 
     let mut stmt = conn.prepare(&sql)?;
     let map_row = |row: &rusqlite::Row<'_>| -> Result<FolderInfo> {
