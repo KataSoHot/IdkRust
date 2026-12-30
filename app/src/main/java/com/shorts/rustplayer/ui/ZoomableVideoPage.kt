@@ -296,7 +296,7 @@ fun ZoomableVideoPage(
                         var lastPos = downPos
 
                         val longPressJob = scope.launch {
-                            delay(1500L)
+                            delay(750L)
                             if (latestIsActivePage) {
                                 longPressTriggered = true
                                 pendingSingleTapJob?.cancel()
