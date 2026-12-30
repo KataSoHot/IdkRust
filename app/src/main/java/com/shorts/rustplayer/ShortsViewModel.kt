@@ -1,0 +1,900 @@
+package com.shorts.rustplayer
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class UiState(
+    val hasPermission: Boolean = false,
+    val isScanning: Boolean = false,
+    val isInShortsMode: Boolean = false,
+    val hubTab: HubTab = HubTab.LIBRARY,
+    val activeTab: AppTab = AppTab.FOR_YOU,
+    val librarySection: LibrarySection = LibrarySection.HISTORY,
+    val isUiHidden: Boolean = false,
+    val feeds: Map<AppTab, TabFeedState> = mapOf(
+        AppTab.FOR_YOU to TabFeedState(),
+        AppTab.LIKES to TabFeedState(),
+        AppTab.FAVORITES to TabFeedState()
+    ),
+    val libraryHistory: List<VideoItem> = emptyList(),
+    val libraryLikes: List<VideoItem> = emptyList(),
+    val libraryFavorites: List<VideoItem> = emptyList(),
+    val libraryHidden: List<VideoItem> = emptyList(),
+    val folders: List<FolderInfo> = emptyList(),
+    val stats: LibraryStats = LibraryStats(),
+    val settings: FilterSettings = FilterSettings(),
+    val refreshRateHz: Float = 120f,
+    val thermalStatusLabel: String = "Normal",
+    val snackbar: SnackbarEvent? = null
+) {
+    val activeFeed: TabFeedState
+        get() = feeds[activeTab] ?: TabFeedState()
+}
+
+class ShortsViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = application.getSharedPreferences("rustshorts_prefs", Context.MODE_PRIVATE)
+    val playerPool = PlayerPool(application)
+
+    private val _uiState = MutableStateFlow(
+        UiState(settings = loadSavedSettings())
+    )
+    val uiState: StateFlow<UiState> = _uiState.asStateFlow()
+
+    private var dbReady = false
+    private var lastActivatedKey: Pair<AppTab, String>? = null
+    private var progressPollerJob: Job? = null
+    private var watchedTimerJob: Job? = null
+    private var deferredPreloadJob: Job? = null
+
+    init {
+        startProgressPoller()
+    }
+
+    private fun loadSavedSettings(): FilterSettings {
+        return FilterSettings(
+            portraitOnly = prefs.getBoolean("portrait_only", true),
+            maxDurationMs = prefs.getLong("max_duration_ms", 180_000L),
+            unwatchedOnly = prefs.getBoolean("unwatched_only", false),
+            selectedFolders = prefs.getStringSet("selected_folders", null)?.toSet()
+                ?: prefs.getString("selected_folder", null)?.let { setOf(it) }
+                ?: emptySet(),
+            sortMode = SortMode.fromKey(prefs.getString("sort_mode", SortMode.RANDOM.key)),
+            playbackSpeed = prefs.getFloat("playback_speed", 1.0f),
+            fillScreen = prefs.getBoolean("fill_screen_default", false),
+            showDebugHud = prefs.getBoolean("show_debug_hud", false)
+        )
+    }
+
+    private fun saveSettings(s: FilterSettings) {
+        prefs.edit()
+            .putBoolean("portrait_only", s.portraitOnly)
+            .putLong("max_duration_ms", s.maxDurationMs)
+            .putBoolean("unwatched_only", s.unwatchedOnly)
+            .putStringSet("selected_folders", s.selectedFolders)
+            .remove("selected_folder")
+            .putString("sort_mode", s.sortMode.key)
+            .putFloat("playback_speed", s.playbackSpeed)
+            .putBoolean("fill_screen_default", s.fillScreen)
+            .putBoolean("show_debug_hud", s.showDebugHud)
+            .apply()
+    }
+
+    fun updateDisplayTelemetry(refreshHz: Float, thermalLabel: String) {
+        _uiState.update { it.copy(refreshRateHz = refreshHz, thermalStatusLabel = thermalLabel) }
+    }
+
+    fun setUiHidden(hidden: Boolean) {
+        _uiState.update { it.copy(isUiHidden = hidden) }
+    }
+
+    fun toggleUiHidden() {
+        _uiState.update { it.copy(isUiHidden = !it.isUiHidden) }
+    }
+
+    fun onPermissionResult(granted: Boolean) {
+        _uiState.update { it.copy(hasPermission = granted) }
+        if (granted) {
+            initializeAndScan()
+        }
+    }
+
+    fun initializeAndScan(forceRescan: Boolean = false) {
+        if (_uiState.value.isScanning) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isScanning = true) }
+            withContext(Dispatchers.IO) {
+                if (!dbReady) {
+                    val dbFile = File(getApplication<Application>().filesDir, "rustshorts.db")
+                    dbReady = RustBridge.initDb(dbFile.absolutePath)
+                }
+                val scanned = MediaScanner.scanDeviceVideos(getApplication())
+                if (scanned.isNotEmpty()) {
+                    RustBridge.syncVideos(scanned)
+                }
+            }
+            refreshMetaAndLibrary()
+            val currentForYou = _uiState.value.feeds[AppTab.FOR_YOU]
+            if (forceRescan || currentForYou == null || !currentForYou.isLoaded) {
+                loadTabFeed(AppTab.FOR_YOU, resetPosition = forceRescan)
+            }
+            _uiState.update { it.copy(isScanning = false) }
+        }
+    }
+
+    private suspend fun refreshMetaAndLibrary() {
+        val s = _uiState.value.settings
+        val (folders, stats, history, likes, favs, hidden) = withContext(Dispatchers.IO) {
+            val f = RustBridge.getFolders(s.portraitOnly, s.maxDurationMs)
+            val st = RustBridge.getStats(s.maxDurationMs)
+            val h = RustBridge.queryFeed(feedType = "history", portraitOnly = false, maxDurationMs = 0L)
+            val l = RustBridge.queryFeed(feedType = "likes", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L)
+            val fv = RustBridge.queryFeed(feedType = "favorites", sortMode = SortMode.NEWEST, portraitOnly = false, maxDurationMs = 0L)
+            val hd = RustBridge.queryFeed(feedType = "hidden", portraitOnly = false, maxDurationMs = 0L)
+            Tuple6(f, st, h, l, fv, hd)
+        }
+        _uiState.update {
+            it.copy(
+                folders = folders,
+                stats = stats,
+                libraryHistory = history,
+                libraryLikes = likes,
+                libraryFavorites = favs,
+                libraryHidden = hidden
+            )
+        }
+    }
+
+    private data class Tuple6<A, B, C, D, E, F>(
+        val a: A, val b: B, val c: C, val d: D, val e: E, val f: F
+    )
+
+    private fun loadTabFeed(
+        tab: AppTab,
+        resetPosition: Boolean = false,
+        jumpToPath: String? = null,
+        customSortOverride: SortMode? = null
+    ) {
+        if (tab == AppTab.LIBRARY) return
+        viewModelScope.launch {
+            val s = _uiState.value.settings
+            val sortToUse = customSortOverride ?: when (tab) {
+                AppTab.FOR_YOU -> s.sortMode
+                AppTab.LIKES, AppTab.FAVORITES -> SortMode.NEWEST
+                AppTab.LIBRARY -> SortMode.NEWEST
+            }
+            val list = withContext(Dispatchers.IO) {
+                RustBridge.queryFeed(
+                    feedType = tab.feedKey,
+                    folders = if (tab == AppTab.FOR_YOU) s.selectedFolders else emptySet(),
+                    sortMode = sortToUse,
+                    unwatchedOnly = if (tab == AppTab.FOR_YOU) s.unwatchedOnly else false,
+                    portraitOnly = if (tab == AppTab.FOR_YOU) s.portraitOnly else false,
+                    maxDurationMs = if (tab == AppTab.FOR_YOU) s.maxDurationMs else 0L
+                )
+            }
+
+            _uiState.update { state ->
+                val prev = state.feeds[tab] ?: TabFeedState()
+                val targetIndex = when {
+                    jumpToPath != null -> list.indexOfFirst { it.filePath == jumpToPath }.coerceAtLeast(0)
+                    !resetPosition && prev.currentVideo != null -> {
+                        list.indexOfFirst { it.filePath == prev.currentVideo?.filePath }
+                            .takeIf { it >= 0 } ?: 0
+                    }
+                    else -> 0
+                }
+                val startFresh = resetPosition || jumpToPath != null || !prev.isLoaded
+                val updated = prev.copy(
+                    videos = list,
+                    currentIndex = targetIndex,
+                    savedPositionMs = if (startFresh) 0L else prev.savedPositionMs,
+                    userPaused = if (startFresh) false else prev.userPaused,
+                    isLoaded = true,
+                    generation = prev.generation + 1
+                )
+                state.copy(feeds = state.feeds + (tab to updated))
+            }
+
+            if (_uiState.value.isInShortsMode && _uiState.value.activeTab == tab) {
+                activateActiveTabVideo(forceSeek = true)
+            }
+        }
+    }
+
+    fun selectHubTab(tab: HubTab) {
+        val state = _uiState.value
+        if (state.isInShortsMode && state.activeTab != AppTab.LIBRARY) {
+            saveCurrentPlaybackPosition(state.activeTab)
+        }
+        playerPool.pauseAll()
+        watchedTimerJob?.cancel()
+        deferredPreloadJob?.cancel()
+        lastActivatedKey = null
+
+        _uiState.update {
+            it.copy(
+                isInShortsMode = false,
+                hubTab = tab,
+                isUiHidden = false
+            )
+        }
+        viewModelScope.launch { refreshMetaAndLibrary() }
+    }
+
+    fun enterShortsMode(tab: AppTab? = null) {
+        val state = _uiState.value
+        val targetTab = tab ?: if (state.activeTab == AppTab.LIBRARY) AppTab.FOR_YOU else state.activeTab
+        _uiState.update {
+            it.copy(
+                isInShortsMode = true,
+                activeTab = targetTab,
+                isUiHidden = false
+            )
+        }
+        if (targetTab == AppTab.LIBRARY) {
+            viewModelScope.launch { refreshMetaAndLibrary() }
+            return
+        }
+        val targetFeed = _uiState.value.feeds[targetTab]
+        if (targetFeed == null || !targetFeed.isLoaded || targetFeed.videos.isEmpty()) {
+            loadTabFeed(targetTab, resetPosition = false)
+        } else {
+            lastActivatedKey = null
+            activateActiveTabVideo(forceSeek = true)
+        }
+    }
+
+    fun exitShortsMode() {
+        val state = _uiState.value
+        if (!state.isInShortsMode) return
+        if (state.activeTab != AppTab.LIBRARY) {
+            saveCurrentPlaybackPosition(state.activeTab)
+        }
+        playerPool.pauseAll()
+        watchedTimerJob?.cancel()
+        deferredPreloadJob?.cancel()
+        lastActivatedKey = null
+
+        _uiState.update {
+            it.copy(
+                isInShortsMode = false,
+                isUiHidden = false
+            )
+        }
+        viewModelScope.launch { refreshMetaAndLibrary() }
+    }
+
+    fun openSettingsFromShorts() {
+        selectHubTab(HubTab.SETTINGS)
+    }
+
+    fun selectTab(newTab: AppTab) {
+        val prevTab = _uiState.value.activeTab
+        if (prevTab == newTab) return
+
+        if (prevTab != AppTab.LIBRARY) {
+            saveCurrentPlaybackPosition(prevTab)
+        }
+        playerPool.pauseAll()
+        watchedTimerJob?.cancel()
+        lastActivatedKey = null
+
+        _uiState.update {
+            it.copy(
+                activeTab = newTab,
+                isUiHidden = if (newTab == AppTab.LIBRARY) false else it.isUiHidden
+            )
+        }
+
+        if (newTab == AppTab.LIBRARY) {
+            viewModelScope.launch { refreshMetaAndLibrary() }
+            return
+        }
+
+        val targetFeed = _uiState.value.feeds[newTab]
+        if (targetFeed == null || !targetFeed.isLoaded || targetFeed.videos.isEmpty()) {
+            loadTabFeed(newTab, resetPosition = false)
+        } else {
+            activateActiveTabVideo(forceSeek = true)
+        }
+    }
+
+    fun selectLibrarySection(section: LibrarySection) {
+        _uiState.update { it.copy(librarySection = section) }
+        viewModelScope.launch { refreshMetaAndLibrary() }
+    }
+
+    /**
+     * Jumps from a Library thumbnail grid straight into playback.
+     * Opening from History preserves your existing shuffled For You queue instead of overwriting it.
+     */
+    fun openVideoFromLibrary(section: LibrarySection, filePath: String) {
+        if (section == LibrarySection.HISTORY) {
+            val selected = _uiState.value.libraryHistory.firstOrNull { it.filePath == filePath } ?: return
+            _uiState.update { state ->
+                val prevForYou = state.feeds[AppTab.FOR_YOU] ?: TabFeedState()
+                val curIdx = prevForYou.currentIndex.coerceIn(0, (prevForYou.videos.size - 1).coerceAtLeast(0))
+                val existingIdx = prevForYou.videos.indexOfFirst { it.filePath == filePath }
+                val (newList, newIdx) = if (prevForYou.videos.isEmpty()) {
+                    state.libraryHistory to state.libraryHistory.indexOfFirst { it.filePath == filePath }.coerceAtLeast(0)
+                } else if (existingIdx == curIdx) {
+                    prevForYou.videos to curIdx
+                } else {
+                    val m = prevForYou.videos.toMutableList()
+                    var adj = curIdx
+                    if (existingIdx >= 0) {
+                        m.removeAt(existingIdx)
+                        if (existingIdx < adj) adj -= 1
+                    }
+                    val pos = (adj + 1).coerceIn(0, m.size)
+                    m.add(pos, selected)
+                    m to pos
+                }
+                val updated = prevForYou.copy(
+                    videos = newList,
+                    currentIndex = newIdx,
+                    savedPositionMs = 0L,
+                    userPaused = false,
+                    isLoaded = true,
+                    generation = prevForYou.generation + 1
+                )
+                state.copy(
+                    isInShortsMode = true,
+                    activeTab = AppTab.FOR_YOU,
+                    isUiHidden = false,
+                    feeds = state.feeds + (AppTab.FOR_YOU to updated)
+                )
+            }
+            lastActivatedKey = null
+            activateActiveTabVideo(forceSeek = true, preloadNeighbors = false)
+            return
+        }
+
+        val targetTab = when (section) {
+            LibrarySection.LIKES -> AppTab.LIKES
+            LibrarySection.FAVORITES -> AppTab.FAVORITES
+            else -> AppTab.FOR_YOU
+        }
+        val sourceList = when (section) {
+            LibrarySection.LIKES -> _uiState.value.libraryLikes
+            LibrarySection.FAVORITES -> _uiState.value.libraryFavorites
+            else -> emptyList()
+        }
+        if (sourceList.isEmpty()) return
+
+        val idx = sourceList.indexOfFirst { it.filePath == filePath }.coerceAtLeast(0)
+        _uiState.update { state ->
+            val prev = state.feeds[targetTab] ?: TabFeedState()
+            val updated = prev.copy(
+                videos = sourceList,
+                currentIndex = idx,
+                savedPositionMs = 0L,
+                userPaused = false,
+                isLoaded = true,
+                generation = prev.generation + 1
+            )
+            state.copy(
+                isInShortsMode = true,
+                activeTab = targetTab,
+                isUiHidden = false,
+                feeds = state.feeds + (targetTab to updated)
+            )
+        }
+        lastActivatedKey = null
+        activateActiveTabVideo(forceSeek = true, preloadNeighbors = false)
+    }
+
+    fun onPageSettled(tab: AppTab, pageIndex: Int) {
+        if (tab != _uiState.value.activeTab) return
+        val feed = _uiState.value.feeds[tab] ?: return
+        val targetVideo = feed.videos.getOrNull(pageIndex) ?: return
+
+        val prevVideo = feed.currentVideo
+        if (prevVideo != null && prevVideo.filePath != targetVideo.filePath) {
+            val prevPos = playerPool.getCurrentPosition(prevVideo.filePath)
+            patchVideoInAllFeeds(prevVideo.filePath) { it.copy(lastPositionMs = prevPos) }
+            viewModelScope.launch(Dispatchers.IO) {
+                RustBridge.savePosition(prevVideo.filePath, prevPos)
+            }
+        }
+
+        val pageChanged = (feed.currentIndex != pageIndex)
+        if (pageChanged) {
+            _uiState.update { state ->
+                val cur = state.feeds[tab] ?: return@update state
+                val latestTarget = cur.videos.getOrNull(pageIndex) ?: targetVideo
+                val resumePos = if (
+                    latestTarget.lastPositionMs > 1500L &&
+                    latestTarget.durationMs > 3000L &&
+                    latestTarget.lastPositionMs < (latestTarget.durationMs - 1500L)
+                ) {
+                    latestTarget.lastPositionMs
+                } else 0L
+                val updated = cur.copy(
+                    currentIndex = pageIndex,
+                    savedPositionMs = resumePos,
+                    userPaused = false
+                )
+                state.copy(feeds = state.feeds + (tab to updated))
+            }
+        }
+
+        if (lastActivatedKey != (tab to targetVideo.filePath)) {
+            activateActiveTabVideo(forceSeek = pageChanged)
+        }
+    }
+
+    private fun activateActiveTabVideo(forceSeek: Boolean, preloadNeighbors: Boolean = true) {
+        deferredPreloadJob?.cancel()
+        val state = _uiState.value
+        val tab = state.activeTab
+        if (!state.isInShortsMode || tab == AppTab.LIBRARY) {
+            playerPool.pauseAll()
+            return
+        }
+        val feed = state.feeds[tab] ?: return
+        val current = feed.currentVideo ?: run {
+            playerPool.pauseAll()
+            return
+        }
+        val prev = if (preloadNeighbors) feed.videos.getOrNull(feed.currentIndex - 1) else null
+        val next = if (preloadNeighbors) feed.videos.getOrNull(feed.currentIndex + 1) else null
+
+        lastActivatedKey = tab to current.filePath
+
+        playerPool.prepareWindow(
+            prev = prev,
+            current = current,
+            next = next,
+            startPositionMs = feed.savedPositionMs,
+            shouldPlay = !feed.userPaused,
+            speed = state.settings.playbackSpeed,
+            forceSeekCurrent = forceSeek
+        )
+
+        scheduleWatchedMarkIfPlaying(current.filePath, !feed.userPaused)
+
+        if (!preloadNeighbors) {
+            val expectedPath = current.filePath
+            deferredPreloadJob = viewModelScope.launch {
+                delay(250L)
+                val st = _uiState.value
+                if (st.isInShortsMode && st.activeTab == tab && st.feeds[tab]?.currentVideo?.filePath == expectedPath) {
+                    activateActiveTabVideo(forceSeek = false, preloadNeighbors = true)
+                }
+            }
+        }
+    }
+
+    fun setPaused(paused: Boolean) {
+        val tab = _uiState.value.activeTab
+        if (tab == AppTab.LIBRARY) return
+        val feed = _uiState.value.feeds[tab] ?: return
+        val current = feed.currentVideo ?: return
+
+        val pos = playerPool.getCurrentPosition(current.filePath)
+        _uiState.update { state ->
+            val cur = state.feeds[tab] ?: return@update state
+            state.copy(
+                feeds = state.feeds + (tab to cur.copy(userPaused = paused, savedPositionMs = pos))
+            )
+        }
+
+        playerPool.setPlayWhenReady(current.filePath, !paused)
+        if (paused) {
+            watchedTimerJob?.cancel()
+            patchVideoInAllFeeds(current.filePath) { it.copy(lastPositionMs = pos) }
+            viewModelScope.launch(Dispatchers.IO) {
+                RustBridge.savePosition(current.filePath, pos)
+            }
+        } else {
+            scheduleWatchedMarkIfPlaying(current.filePath, true)
+        }
+    }
+
+    fun seekActiveVideo(positionMs: Long) {
+        val current = _uiState.value.activeFeed.currentVideo ?: return
+        playerPool.seekTo(current.filePath, positionMs)
+        val tab = _uiState.value.activeTab
+        _uiState.update { state ->
+            val cur = state.feeds[tab] ?: return@update state
+            state.copy(feeds = state.feeds + (tab to cur.copy(savedPositionMs = positionMs)))
+        }
+    }
+
+    fun toggleLike(filePath: String, forceLikeOnly: Boolean = false) {
+        val existing = findVideoAnywhere(filePath) ?: return
+        val newLiked = if (forceLikeOnly) true else !existing.liked
+        if (existing.liked == newLiked) return
+
+        patchVideoInAllFeeds(filePath) { it.copy(liked = newLiked) }
+
+        // Keep inactive LIKES tab cleanly synced on both like AND unlike
+        if (_uiState.value.activeTab != AppTab.LIKES) {
+            _uiState.update { state ->
+                val likesFeed = state.feeds[AppTab.LIKES]
+                if (likesFeed != null && likesFeed.isLoaded) {
+                    if (newLiked && likesFeed.videos.none { it.filePath == filePath }) {
+                        val item = existing.copy(liked = true)
+                        val newList = listOf(item) + likesFeed.videos
+                        val newIdx = if (likesFeed.videos.isEmpty()) 0 else (likesFeed.currentIndex + 1).coerceAtMost(newList.lastIndex)
+                        state.copy(
+                            feeds = state.feeds + (
+                                AppTab.LIKES to likesFeed.copy(
+                                    videos = newList,
+                                    currentIndex = newIdx,
+                                    generation = likesFeed.generation + 1
+                                )
+                            )
+                        )
+                    } else if (!newLiked) {
+                        val idx = likesFeed.videos.indexOfFirst { it.filePath == filePath }
+                        if (idx >= 0) {
+                            val newList = likesFeed.videos.filterNot { it.filePath == filePath }
+                            val newIdx = when {
+                                newList.isEmpty() -> 0
+                                idx < likesFeed.currentIndex -> (likesFeed.currentIndex - 1).coerceAtLeast(0)
+                                else -> likesFeed.currentIndex.coerceAtMost(newList.lastIndex)
+                            }
+                            state.copy(
+                                feeds = state.feeds + (
+                                    AppTab.LIKES to likesFeed.copy(
+                                        videos = newList,
+                                        currentIndex = newIdx,
+                                        generation = likesFeed.generation + 1
+                                    )
+                                )
+                            )
+                        } else state
+                    } else state
+                } else state
+            }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            RustBridge.setLiked(filePath, newLiked)
+            refreshMetaAndLibrary()
+        }
+    }
+
+    fun toggleFavorite(filePath: String) {
+        val existing = findVideoAnywhere(filePath) ?: return
+        val newFav = !existing.favorited
+
+        patchVideoInAllFeeds(filePath) { it.copy(favorited = newFav) }
+
+        if (_uiState.value.activeTab != AppTab.FAVORITES) {
+            _uiState.update { state ->
+                val favFeed = state.feeds[AppTab.FAVORITES]
+                if (favFeed != null && favFeed.isLoaded) {
+                    if (newFav && favFeed.videos.none { it.filePath == filePath }) {
+                        val item = existing.copy(favorited = true)
+                        val newList = listOf(item) + favFeed.videos
+                        val newIdx = if (favFeed.videos.isEmpty()) 0 else (favFeed.currentIndex + 1).coerceAtMost(newList.lastIndex)
+                        state.copy(
+                            feeds = state.feeds + (
+                                AppTab.FAVORITES to favFeed.copy(
+                                    videos = newList,
+                                    currentIndex = newIdx,
+                                    generation = favFeed.generation + 1
+                                )
+                            )
+                        )
+                    } else if (!newFav) {
+                        val idx = favFeed.videos.indexOfFirst { it.filePath == filePath }
+                        if (idx >= 0) {
+                            val newList = favFeed.videos.filterNot { it.filePath == filePath }
+                            val newIdx = when {
+                                newList.isEmpty() -> 0
+                                idx < favFeed.currentIndex -> (favFeed.currentIndex - 1).coerceAtLeast(0)
+                                else -> favFeed.currentIndex.coerceAtMost(newList.lastIndex)
+                            }
+                            state.copy(
+                                feeds = state.feeds + (
+                                    AppTab.FAVORITES to favFeed.copy(
+                                        videos = newList,
+                                        currentIndex = newIdx,
+                                        generation = favFeed.generation + 1
+                                    )
+                                )
+                            )
+                        } else state
+                    } else state
+                } else state
+            }
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            RustBridge.setFavorited(filePath, newFav)
+            refreshMetaAndLibrary()
+        }
+    }
+
+    fun hideVideo(filePath: String) {
+        val tab = _uiState.value.activeTab
+        _uiState.update { state ->
+            val updatedFeeds = state.feeds.mapValues { (_, f) ->
+                val idx = f.videos.indexOfFirst { it.filePath == filePath }
+                if (idx < 0) f
+                else {
+                    val newList = f.videos.filterNot { it.filePath == filePath }
+                    val newIdx = when {
+                        newList.isEmpty() -> 0
+                        idx < f.currentIndex -> (f.currentIndex - 1).coerceAtLeast(0)
+                        else -> f.currentIndex.coerceAtMost(newList.lastIndex)
+                    }
+                    f.copy(
+                        videos = newList,
+                        currentIndex = newIdx,
+                        savedPositionMs = 0L,
+                        userPaused = false,
+                        generation = f.generation + 1
+                    )
+                }
+            }
+            state.copy(
+                feeds = updatedFeeds,
+                snackbar = SnackbarEvent(
+                    id = System.currentTimeMillis(),
+                    message = "Video blocked from feeds",
+                    undoHideFilePath = filePath
+                )
+            )
+        }
+
+        if (tab != AppTab.LIBRARY) {
+            lastActivatedKey = null
+            activateActiveTabVideo(forceSeek = true)
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            RustBridge.setHidden(filePath, true)
+            refreshMetaAndLibrary()
+        }
+    }
+
+    fun unhideVideo(filePath: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                RustBridge.setHidden(filePath, false)
+            }
+            refreshMetaAndLibrary()
+            loadTabFeed(AppTab.FOR_YOU, resetPosition = false)
+            _uiState.update {
+                it.copy(
+                    snackbar = SnackbarEvent(
+                        id = System.currentTimeMillis(),
+                        message = "Video restored"
+                    )
+                )
+            }
+        }
+    }
+
+    fun toggleFolder(folder: String?) {
+        updateSettings({ s ->
+            if (folder == null) {
+                s.copy(selectedFolders = emptySet())
+            } else {
+                val next = if (folder in s.selectedFolders) {
+                    s.selectedFolders - folder
+                } else {
+                    s.selectedFolders + folder
+                }
+                s.copy(selectedFolders = next)
+            }
+        }, reloadForYou = true)
+    }
+
+    fun clearActiveFilters() {
+        updateSettings(
+            { it.copy(selectedFolders = emptySet(), unwatchedOnly = false) },
+            reloadForYou = true
+        )
+    }
+
+
+    fun exportBackupToUri(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val countMsg = withContext(Dispatchers.IO) {
+                try {
+                    val json = RustBridge.exportBackup()
+                    val os = getApplication<Application>().contentResolver.openOutputStream(uri)
+                        ?: return@withContext "Export failed"
+                    os.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                    val n = org.json.JSONArray(json).length()
+                    "Exported $n saved videos"
+                } catch (e: Exception) {
+                    "Export failed: ${e.message ?: "error"}"
+                }
+            }
+            _uiState.update {
+                it.copy(snackbar = SnackbarEvent(id = System.currentTimeMillis(), message = countMsg))
+            }
+        }
+    }
+
+    fun importBackupFromUri(uri: android.net.Uri) {
+        viewModelScope.launch {
+            val imported = withContext(Dispatchers.IO) {
+                try {
+                    val ins = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?: return@withContext -1
+                    val json = ins.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    RustBridge.importBackup(json)
+                } catch (_: Exception) {
+                    -1
+                }
+            }
+            if (imported >= 0) {
+                refreshMetaAndLibrary()
+                loadTabFeed(AppTab.LIKES, resetPosition = false)
+                loadTabFeed(AppTab.FAVORITES, resetPosition = false)
+                _uiState.update {
+                    it.copy(snackbar = SnackbarEvent(id = System.currentTimeMillis(), message = "Imported $imported videos"))
+                }
+            } else {
+                _uiState.update {
+                    it.copy(snackbar = SnackbarEvent(id = System.currentTimeMillis(), message = "Import failed"))
+                }
+            }
+        }
+    }
+
+    fun dismissSnackbar() {
+        _uiState.update { it.copy(snackbar = null) }
+    }
+
+    fun updateSettings(transform: (FilterSettings) -> FilterSettings, reloadForYou: Boolean) {
+        val updated = transform(_uiState.value.settings)
+        saveSettings(updated)
+        _uiState.update { it.copy(settings = updated) }
+        playerPool.setSpeed(updated.playbackSpeed)
+        viewModelScope.launch {
+            refreshMetaAndLibrary()
+            if (reloadForYou) {
+                lastActivatedKey = null
+                loadTabFeed(AppTab.FOR_YOU, resetPosition = true)
+            }
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val updated = _uiState.value.settings.copy(playbackSpeed = speed)
+        saveSettings(updated)
+        _uiState.update { it.copy(settings = updated) }
+        playerPool.setSpeed(speed)
+    }
+
+    fun reshuffleForYou() {
+        val updated = _uiState.value.settings.copy(sortMode = SortMode.RANDOM)
+        saveSettings(updated)
+        _uiState.update { it.copy(settings = updated) }
+        lastActivatedKey = null
+        loadTabFeed(AppTab.FOR_YOU, resetPosition = true)
+        _uiState.update {
+            it.copy(
+                snackbar = SnackbarEvent(
+                    id = System.currentTimeMillis(),
+                    message = "Shuffled with OS entropy"
+                )
+            )
+        }
+    }
+
+    private fun scheduleWatchedMarkIfPlaying(filePath: String, isPlaying: Boolean) {
+        watchedTimerJob?.cancel()
+        if (!isPlaying) return
+        watchedTimerJob = viewModelScope.launch {
+            delay(1500L)
+            val state = _uiState.value
+            val current = state.activeFeed.currentVideo
+            if (state.activeTab != AppTab.LIBRARY && current?.filePath == filePath && !state.activeFeed.userPaused) {
+                val now = System.currentTimeMillis()
+                patchVideoInAllFeeds(filePath) {
+                    it.copy(
+                        watched = true,
+                        watchCount = it.watchCount + 1L,
+                        lastWatchedAt = now
+                    )
+                }
+                withContext(Dispatchers.IO) {
+                    RustBridge.markWatched(filePath, now)
+                }
+            }
+        }
+    }
+
+    private fun patchVideoInAllFeeds(filePath: String, transform: (VideoItem) -> VideoItem) {
+        _uiState.update { state ->
+            val patchedFeeds = state.feeds.mapValues { (_, feed) ->
+                val idx = feed.videos.indexOfFirst { it.filePath == filePath }
+                if (idx < 0) feed
+                else {
+                    val mutable = feed.videos.toMutableList()
+                    mutable[idx] = transform(mutable[idx])
+                    feed.copy(videos = mutable)
+                }
+            }
+            state.copy(feeds = patchedFeeds)
+        }
+    }
+
+    private fun findVideoAnywhere(filePath: String): VideoItem? {
+        for (feed in _uiState.value.feeds.values) {
+            feed.videos.firstOrNull { it.filePath == filePath }?.let { return it }
+        }
+        return _uiState.value.libraryHistory.firstOrNull { it.filePath == filePath }
+            ?: _uiState.value.libraryLikes.firstOrNull { it.filePath == filePath }
+            ?: _uiState.value.libraryFavorites.firstOrNull { it.filePath == filePath }
+    }
+
+    private fun saveCurrentPlaybackPosition(tab: AppTab) {
+        val feed = _uiState.value.feeds[tab] ?: return
+        val current = feed.currentVideo ?: return
+        val pos = playerPool.getCurrentPosition(current.filePath)
+        _uiState.update { state ->
+            val cur = state.feeds[tab] ?: return@update state
+            state.copy(feeds = state.feeds + (tab to cur.copy(savedPositionMs = pos)))
+        }
+        patchVideoInAllFeeds(current.filePath) { it.copy(lastPositionMs = pos) }
+        viewModelScope.launch(Dispatchers.IO) {
+            RustBridge.savePosition(current.filePath, pos)
+        }
+    }
+
+    fun onAppPaused() {
+        val state = _uiState.value
+        if (state.isInShortsMode && state.activeTab != AppTab.LIBRARY) {
+            saveCurrentPlaybackPosition(state.activeTab)
+        }
+        watchedTimerJob?.cancel()
+        deferredPreloadJob?.cancel()
+        playerPool.pauseAll()
+    }
+
+    fun onAppResumed() {
+        val state = _uiState.value
+        if (state.isInShortsMode && state.activeTab != AppTab.LIBRARY && state.activeFeed.currentVideo != null) {
+            val shouldPlay = !state.activeFeed.userPaused
+            playerPool.rebindActiveSurfaceIfAvailable(shouldPlay)
+            if (shouldPlay) {
+                state.activeFeed.currentVideo?.let { scheduleWatchedMarkIfPlaying(it.filePath, true) }
+            }
+        }
+    }
+
+    private fun startProgressPoller() {
+        progressPollerJob?.cancel()
+        progressPollerJob = viewModelScope.launch {
+            while (isActive) {
+                if (_uiState.value.isInShortsMode && _uiState.value.activeTab != AppTab.LIBRARY) {
+                    playerPool.pollActiveProgress()
+                }
+                delay(33L)
+            }
+        }
+    }
+
+    override fun onCleared() {
+        progressPollerJob?.cancel()
+        watchedTimerJob?.cancel()
+        deferredPreloadJob?.cancel()
+        playerPool.release()
+        super.onCleared()
+    }
+}
