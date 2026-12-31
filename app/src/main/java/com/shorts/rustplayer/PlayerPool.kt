@@ -68,11 +68,12 @@ class PlayerPool(context: Context) {
         slots = List(3) { idx ->
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 500,
-                    /* maxBufferMs = */ 2000,
+                    /* minBufferMs = */ 5_000,
+                    /* maxBufferMs = */ 15_000,
                     /* bufferForPlaybackMs = */ 50,
                     /* bufferForPlaybackAfterRebufferMs = */ 100
                 )
+                .setTargetBufferBytes(32 * 1024 * 1024)
                 .build()
 
             val audioAttributes = AudioAttributes.Builder()

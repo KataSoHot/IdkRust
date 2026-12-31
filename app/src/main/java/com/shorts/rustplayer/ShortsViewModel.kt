@@ -273,17 +273,24 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 val startFresh = resetPosition || jumpToPath != null || !prev.isLoaded
                 val anchorIdx = if (anchorSnapshot != null && !startFresh) list.indexOfFirst { it.filePath == anchorSnapshot.filePath } else -1
                 val prevIdx = if (!startFresh && prev.currentVideo != null) list.indexOfFirst { it.filePath == prev.currentVideo?.filePath } else -1
+                val moveAnchorToTop = anchorIdx >= 0 && anchorSnapshot != null && !startFresh
+                val finalList = if (moveAnchorToTop && anchorIdx > 0) {
+                    ArrayList<VideoItem>(list.size).apply {
+                        add(list[anchorIdx])
+                        for (i in list.indices) if (i != anchorIdx) add(list[i])
+                    }
+                } else list
                 val (targetIndex, restoredPosMs, restoredPaused) = when {
-                    jumpToPath != null -> Triple(list.indexOfFirst { it.filePath == jumpToPath }.coerceAtLeast(0), 0L, false)
-                    anchorIdx >= 0 && anchorSnapshot != null -> {
+                    jumpToPath != null -> Triple(finalList.indexOfFirst { it.filePath == jumpToPath }.coerceAtLeast(0), 0L, false)
+                    moveAnchorToTop && anchorSnapshot != null -> {
                         consumedAnchor = anchorSnapshot
-                        Triple(anchorIdx, anchorSnapshot.positionMs, anchorSnapshot.userPaused)
+                        Triple(0, anchorSnapshot.positionMs, anchorSnapshot.userPaused)
                     }
                     prevIdx >= 0 -> Triple(prevIdx, prev.savedPositionMs, prev.userPaused)
                     else -> Triple(0, 0L, false)
                 }
                 val updated = prev.copy(
-                    videos = list,
+                    videos = finalList,
                     currentIndex = targetIndex,
                     savedPositionMs = if (startFresh) 0L else restoredPosMs,
                     userPaused = if (startFresh) false else restoredPaused,
@@ -292,7 +299,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 state.copy(feeds = state.feeds + (tab to updated))
             }
-            if (consumedAnchor != null && savedAnchorByTab[tab] == consumedAnchor) savedAnchorByTab.remove(tab)
+            if (anchorSnapshot != null && savedAnchorByTab[tab] === anchorSnapshot) savedAnchorByTab.remove(tab)
 
             if (_uiState.value.isInShortsMode && _uiState.value.activeTab == tab) {
                 activateActiveTabVideo(forceSeek = true)
@@ -1131,9 +1138,17 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             val tabsToReload = mutableListOf<AppTab>()
             val tabsToPruneInPlace = mutableListOf<AppTab>()
             for (tab in tabsToPrune) {
-                savedAnchorByTab.remove(tab)
-                if (feedLoadJobs[tab]?.isActive == true) tabsToReload.add(tab)
-                else tabsToPruneInPlace.add(tab)
+                if (feedLoadJobs[tab]?.isActive == true) {
+                    val f = _uiState.value.feeds[tab]
+                    val cv = f?.currentVideo
+                    if (cv != null && cv.folder !in removedFolders) {
+                        if (tab !in savedAnchorByTab) savedAnchorByTab[tab] = SavedFeedAnchor(cv.filePath, f.savedPositionMs, f.userPaused)
+                    } else savedAnchorByTab.remove(tab)
+                    tabsToReload.add(tab)
+                } else {
+                    savedAnchorByTab.remove(tab)
+                    tabsToPruneInPlace.add(tab)
+                }
             }
             var activeCurrentChanged = false
             var activeNeedsReactivate = false
