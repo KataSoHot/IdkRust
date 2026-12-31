@@ -359,7 +359,7 @@ fun ShortsApp(
                             folders = uiState.folders,
                             onToggleCrop = { viewModel.updateSettings({ it.copy(fillScreen = !it.fillScreen) }, false) },
                             onToggleFolder = { folder -> viewModel.toggleFolder(folder) },
-                            onReshuffle = { viewModel.reshuffleForYou() },
+                            onReshuffle = { viewModel.reshuffleActiveTab() },
                             onOpenSettings = {
                                 showMoreSheet = false
                                 viewModel.openSettingsFromShorts()
