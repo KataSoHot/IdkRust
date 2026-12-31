@@ -173,34 +173,76 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isScanning) return
         viewModelScope.launch {
             _uiState.update { it.copy(isScanning = true) }
+            val s = _uiState.value.settings
             withContext(Dispatchers.IO) {
                 if (!dbReady) {
                     val dbFile = File(getApplication<Application>().filesDir, "rustshorts.db")
                     dbReady = RustBridge.initDb(dbFile.absolutePath)
+                }
+                if (forceRescan) {
+                    MediaScanner.triggerMediaScanForNewFiles(getApplication(), s.selectedFolders)
                 }
                 val scanned = MediaScanner.scanDeviceVideos(getApplication())
                 if (scanned.isNotEmpty()) {
                     RustBridge.syncVideos(scanned)
                 }
             }
-            if (forceRescan) {
-                cancelAppends()
-                unfilteredFeedSnapshots.clear()
-                unfilteredForYouSortMode = null
-            }
             refreshMetaAndLibrary()
             val currentForYou = _uiState.value.feeds[AppTab.FOR_YOU]
-            if (forceRescan || currentForYou == null || !currentForYou.isLoaded) {
-                loadTabFeed(AppTab.FOR_YOU, resetPosition = forceRescan)
-            }
-            if (forceRescan) {
-                for (tab in listOf(AppTab.LIKES, AppTab.FAVORITES)) {
-                    if (_uiState.value.feeds[tab]?.isLoaded == true) {
-                        loadTabFeed(tab, resetPosition = false)
-                    }
-                }
+            if (currentForYou == null || !currentForYou.isLoaded || currentForYou.videos.isEmpty()) {
+                loadTabFeed(AppTab.FOR_YOU, resetPosition = false)
+            } else if (forceRescan) {
+                // Keep existing feed order & current video; append newly indexed videos to the tail.
+                mergeNewVideosIntoLoadedFeeds()
             }
             _uiState.update { it.copy(isScanning = false) }
+        }
+    }
+
+    private suspend fun mergeNewVideosIntoLoadedFeeds() {
+        val st = _uiState.value
+        val s = st.settings
+        val loadedTabs = listOf(AppTab.FOR_YOU, AppTab.LIKES, AppTab.FAVORITES)
+            .filter { st.feeds[it]?.isLoaded == true }
+        if (loadedTabs.isEmpty()) return
+
+        val fetchedByTab = withContext(Dispatchers.IO) {
+            loadedTabs.associateWith { tab ->
+                val raw = RustBridge.queryFeed(
+                    feedType = tab.feedKey,
+                    folders = if (tab == AppTab.FOR_YOU) s.selectedFolders else emptySet(),
+                    sortMode = if (tab == AppTab.FOR_YOU && s.sortMode == SortMode.RANDOM) SortMode.NEWEST else if (tab == AppTab.FOR_YOU) s.sortMode else SortMode.NEWEST,
+                    unwatchedOnly = if (tab == AppTab.FOR_YOU) s.unwatchedOnly else false,
+                    portraitOnly = if (tab == AppTab.FOR_YOU) s.portraitOnly else false,
+                    maxDurationMs = if (tab == AppTab.FOR_YOU) s.maxDurationMs else 0L
+                )
+                if (tab == AppTab.FOR_YOU) raw else filterByFolders(raw, s.selectedFolders)
+            }
+        }
+
+        _uiState.update { state ->
+            val patched = state.feeds.toMutableMap()
+            for (tab in loadedTabs) {
+                val cur = patched[tab] ?: continue
+                val latest = fetchedByTab[tab] ?: continue
+                val latestByPath = latest.associateBy { it.filePath }
+                val kept = cur.videos.mapNotNull { latestByPath[it.filePath] }
+                val keptPaths = kept.mapTo(HashSet()) { it.filePath }
+                val added = latest.filter { it.filePath !in keptPaths }
+                if (added.isEmpty() && kept.size == cur.videos.size) continue
+                val currentPath = cur.currentVideo?.filePath
+                val newList = kept + added
+                val newIdx = if (currentPath != null) {
+                    val idx = newList.indexOfFirst { it.filePath == currentPath }
+                    if (idx >= 0) idx else cur.currentIndex.coerceIn(0, (newList.size - 1).coerceAtLeast(0))
+                } else 0
+                patched[tab] = cur.copy(
+                    videos = newList,
+                    currentIndex = newIdx,
+                    generation = if (newList.size != cur.videos.size) cur.generation + 1 else cur.generation
+                )
+            }
+            state.copy(feeds = patched)
         }
     }
 
