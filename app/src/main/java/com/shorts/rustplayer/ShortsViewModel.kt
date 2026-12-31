@@ -103,8 +103,21 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     private var deferredPreloadJob: Job? = null
     private data class SavedFeedAnchor(val filePath: String, val positionMs: Long, val userPaused: Boolean)
     private val feedLoadJobs = HashMap<AppTab, Job>()
+    private val appendJobs = HashMap<AppTab, MutableList<Job>>()
+    private val tabAppendEpoch = HashMap<AppTab, Long>()
     private val savedAnchorByTab = HashMap<AppTab, SavedFeedAnchor>()
     private val unfilteredFeedSnapshots = HashMap<AppTab, TabFeedState>()
+
+    private fun cancelAppends(tab: AppTab? = null) {
+        if (tab == null) {
+            for (t in AppTab.entries) tabAppendEpoch[t] = (tabAppendEpoch[t] ?: 0L) + 1L
+            appendJobs.values.forEach { list -> list.forEach { it.cancel() } }
+            appendJobs.clear()
+        } else {
+            tabAppendEpoch[tab] = (tabAppendEpoch[tab] ?: 0L) + 1L
+            appendJobs.remove(tab)?.forEach { it.cancel() }
+        }
+    }
 
     init {
         playerPool.onExternalPause = { path -> onExternalPause(path) }
@@ -170,6 +183,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             if (forceRescan) {
+                cancelAppends()
                 unfilteredFeedSnapshots.clear()
             }
             refreshMetaAndLibrary()
@@ -224,6 +238,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         if (tab == AppTab.LIBRARY) return
         if (resetPosition || jumpToPath != null) savedAnchorByTab.remove(tab)
         val anchorSnapshot = if (!resetPosition && jumpToPath == null) savedAnchorByTab[tab] else null
+        cancelAppends(tab)
         feedLoadJobs[tab]?.cancel()
         feedLoadJobs[tab] = viewModelScope.launch {
             val s = _uiState.value.settings
@@ -283,54 +298,89 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun appendFoldersToFeedTail(tab: AppTab, addedFolders: Set<String>) {
+    private fun appendFoldersToFeedTail(
+        tab: AppTab,
+        addedFolders: Set<String>,
+        expectedSettings: FilterSettings
+    ) {
         if (tab == AppTab.LIBRARY || addedFolders.isEmpty()) return
-        viewModelScope.launch {
-            val s = _uiState.value.settings
-            val newItems = withContext(Dispatchers.IO) {
-                val raw = RustBridge.queryFeed(
-                    feedType = tab.feedKey,
-                    folders = if (tab == AppTab.FOR_YOU) addedFolders else emptySet(),
-                    sortMode = if (tab == AppTab.FOR_YOU && s.sortMode == SortMode.RANDOM) SortMode.NEWEST else if (tab == AppTab.FOR_YOU) s.sortMode else SortMode.NEWEST,
-                    unwatchedOnly = if (tab == AppTab.FOR_YOU) s.unwatchedOnly else false,
-                    portraitOnly = if (tab == AppTab.FOR_YOU) s.portraitOnly else false,
-                    maxDurationMs = if (tab == AppTab.FOR_YOU) s.maxDurationMs else 0L
-                )
-                if (tab == AppTab.FOR_YOU) raw else filterByFolders(raw, addedFolders)
-            }
-            if (newItems.isEmpty()) return@launch
-            _uiState.update { state ->
-                val cur = state.feeds[tab] ?: return@update state
-                if (!cur.isLoaded || cur.videos.isEmpty()) return@update state
-                val curIdx = cur.currentIndex.coerceIn(0, cur.videos.lastIndex)
-                val prefix = cur.videos.subList(0, curIdx + 1)
-                val prefixPaths = prefix.mapTo(HashSet()) { it.filePath }
-                val existingTail = cur.videos.subList(curIdx + 1, cur.videos.size)
-                val existingTailPaths = existingTail.mapTo(HashSet()) { it.filePath }
-                val activeSelected = state.settings.selectedFolders
-                val uniqueAdded = newItems.filter {
-                    (activeSelected.isEmpty() || it.folder in activeSelected) &&
-                        it.filePath !in prefixPaths &&
-                        it.filePath !in existingTailPaths
+        val expectedEpoch = tabAppendEpoch[tab] ?: 0L
+        val job = viewModelScope.launch {
+            try {
+                val newItems = withContext(Dispatchers.IO) {
+                    val raw = RustBridge.queryFeed(
+                        feedType = tab.feedKey,
+                        folders = if (tab == AppTab.FOR_YOU) addedFolders else emptySet(),
+                        sortMode = if (tab == AppTab.FOR_YOU && expectedSettings.sortMode == SortMode.RANDOM) SortMode.NEWEST else if (tab == AppTab.FOR_YOU) expectedSettings.sortMode else SortMode.NEWEST,
+                        unwatchedOnly = if (tab == AppTab.FOR_YOU) expectedSettings.unwatchedOnly else false,
+                        portraitOnly = if (tab == AppTab.FOR_YOU) expectedSettings.portraitOnly else false,
+                        maxDurationMs = if (tab == AppTab.FOR_YOU) expectedSettings.maxDurationMs else 0L
+                    )
+                    if (tab == AppTab.FOR_YOU) raw else filterByFolders(raw, addedFolders)
                 }
-                if (uniqueAdded.isEmpty()) return@update state
-                val combinedTail = existingTail + uniqueAdded
-                val sortedTail = when {
-                    tab == AppTab.LIKES -> smartShuffle(combinedTail, likesSeed)
-                    tab == AppTab.FAVORITES -> smartShuffle(combinedTail, favoritesSeed)
-                    s.sortMode == SortMode.RANDOM -> smartShuffle(combinedTail, forYouSeed)
-                    s.sortMode == SortMode.NEWEST -> combinedTail.sortedWith(compareByDescending<VideoItem> { it.dateAdded }.thenBy { it.filePath })
-                    s.sortMode == SortMode.OLDEST -> combinedTail.sortedWith(compareBy<VideoItem> { it.dateAdded }.thenBy { it.filePath })
-                    s.sortMode == SortMode.SHORTEST -> combinedTail.sortedWith(compareBy<VideoItem> { it.durationMs }.thenBy { it.filePath })
-                    s.sortMode == SortMode.LONGEST -> combinedTail.sortedWith(compareByDescending<VideoItem> { it.durationMs }.thenBy { it.filePath })
-                    else -> combinedTail
+                if (newItems.isEmpty()) return@launch
+                var didAppend = false
+                var becameNonEmpty = false
+                _uiState.update { state ->
+                    didAppend = false
+                    becameNonEmpty = false
+                    val activeSettings = state.settings
+                    if (
+                        (tabAppendEpoch[tab] ?: 0L) != expectedEpoch ||
+                        activeSettings.selectedFolders.isEmpty() ||
+                        activeSettings.sortMode != expectedSettings.sortMode ||
+                        activeSettings.portraitOnly != expectedSettings.portraitOnly ||
+                        activeSettings.maxDurationMs != expectedSettings.maxDurationMs ||
+                        activeSettings.unwatchedOnly != expectedSettings.unwatchedOnly
+                    ) return@update state
+                    val cur = state.feeds[tab] ?: return@update state
+                    if (!cur.isLoaded) return@update state
+                    val activeSelected = activeSettings.selectedFolders
+                    val wasEmpty = cur.videos.isEmpty()
+                    val prefix = if (wasEmpty) emptyList() else cur.videos.subList(0, cur.currentIndex.coerceIn(0, cur.videos.lastIndex) + 1)
+                    val prefixPaths = prefix.mapTo(HashSet()) { it.filePath }
+                    val existingTail = if (wasEmpty) emptyList() else cur.videos.subList(prefix.size, cur.videos.size)
+                    val existingTailPaths = existingTail.mapTo(HashSet()) { it.filePath }
+                    val uniqueAdded = newItems.filter {
+                        it.folder in activeSelected &&
+                            it.filePath !in prefixPaths &&
+                            it.filePath !in existingTailPaths
+                    }
+                    if (uniqueAdded.isEmpty()) return@update state
+                    val combinedTail = existingTail + uniqueAdded
+                    val sortedTail = when {
+                        tab == AppTab.LIKES -> smartShuffle(combinedTail, likesSeed)
+                        tab == AppTab.FAVORITES -> smartShuffle(combinedTail, favoritesSeed)
+                        expectedSettings.sortMode == SortMode.RANDOM -> smartShuffle(combinedTail, forYouSeed)
+                        expectedSettings.sortMode == SortMode.NEWEST -> combinedTail.sortedWith(compareByDescending<VideoItem> { it.dateAdded }.thenBy { it.filePath })
+                        expectedSettings.sortMode == SortMode.OLDEST -> combinedTail.sortedWith(compareBy<VideoItem> { it.dateAdded }.thenBy { it.filePath })
+                        expectedSettings.sortMode == SortMode.SHORTEST -> combinedTail.sortedWith(compareBy<VideoItem> { it.durationMs }.thenBy { it.filePath })
+                        expectedSettings.sortMode == SortMode.LONGEST -> combinedTail.sortedWith(compareByDescending<VideoItem> { it.durationMs }.thenBy { it.filePath })
+                        else -> combinedTail
+                    }
+                    didAppend = true
+                    becameNonEmpty = wasEmpty
+                    val updatedFeed = if (wasEmpty) {
+                        cur.copy(videos = sortedTail, currentIndex = 0, savedPositionMs = 0L, userPaused = false, generation = cur.generation + 1)
+                    } else {
+                        cur.copy(videos = prefix + sortedTail)
+                    }
+                    state.copy(feeds = state.feeds + (tab to updatedFeed))
                 }
-                state.copy(feeds = state.feeds + (tab to cur.copy(videos = prefix + sortedTail)))
-            }
-            if (_uiState.value.isInShortsMode && _uiState.value.activeTab == tab) {
-                activateActiveTabVideo(forceSeek = false, preloadNeighbors = true)
+                if (didAppend && _uiState.value.isInShortsMode && _uiState.value.activeTab == tab) {
+                    if (becameNonEmpty) {
+                        lastActivatedKey = null
+                        activateActiveTabVideo(forceSeek = true)
+                    } else {
+                        activateActiveTabVideo(forceSeek = false, preloadNeighbors = true)
+                    }
+                }
+            } finally {
+                val self = coroutineContext[Job]
+                if (self != null) appendJobs[tab]?.remove(self)
             }
         }
+        if (!job.isCompleted) appendJobs.getOrPut(tab) { mutableListOf() }.add(job)
     }
 
     fun selectHubTab(tab: HubTab) {
@@ -442,6 +492,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
      */
     fun openVideoFromLibrary(section: LibrarySection, filePath: String) {
         if (section == LibrarySection.HISTORY) {
+            cancelAppends(AppTab.FOR_YOU)
             savedAnchorByTab.remove(AppTab.FOR_YOU)
             val selected = _uiState.value.libraryHistory.firstOrNull { it.filePath == filePath } ?: return
             _uiState.update { state ->
@@ -494,6 +545,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             else -> emptyList()
         }
         if (sourceList.isEmpty()) return
+        cancelAppends(targetTab)
         savedAnchorByTab.remove(targetTab)
 
         val idx = sourceList.indexOfFirst { it.filePath == filePath }.coerceAtLeast(0)
@@ -936,6 +988,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             if (imported >= 0) {
+                cancelAppends()
                 unfilteredFeedSnapshots.clear()
                 refreshMetaAndLibrary()
                 loadTabFeed(AppTab.FOR_YOU, resetPosition = false)
@@ -975,6 +1028,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         val clearingFolderFilter = foldersChanged && prev.selectedFolders.isNotEmpty() && updated.selectedFolders.isEmpty()
 
         if (otherFiltersChanged) {
+            cancelAppends()
             unfilteredFeedSnapshots.clear()
         } else if (enteringFolderFilter) {
             for ((tab, f) in stateNow.feeds) {
@@ -983,6 +1037,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        if (clearingFolderFilter && !otherFiltersChanged) cancelAppends()
 
         val restoredTabs = HashSet<AppTab>()
         if (clearingFolderFilter && !otherFiltersChanged && unfilteredFeedSnapshots.isNotEmpty()) {
@@ -1024,25 +1079,11 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        if (sortChanged) {
-            savedAnchorByTab.remove(AppTab.FOR_YOU)
-        } else if (filtersChanged) {
-            for ((tab, f) in stateNow.feeds) {
-                if (tab == AppTab.LIBRARY || !f.isLoaded) continue
-                if (tab != AppTab.FOR_YOU && !foldersChanged) continue
-                val cv = f.currentVideo
-                if (cv != null && tab !in savedAnchorByTab) savedAnchorByTab[tab] = SavedFeedAnchor(cv.filePath, f.savedPositionMs, f.userPaused)
-            }
-        }
-        val onlyAddedFolders = foldersChanged &&
-            !otherFiltersChanged &&
-            prev.selectedFolders.isNotEmpty() &&
-            updated.selectedFolders.isNotEmpty() &&
+        val onlyAddedFolders = foldersChanged && !otherFiltersChanged &&
+            prev.selectedFolders.isNotEmpty() && updated.selectedFolders.isNotEmpty() &&
             updated.selectedFolders.containsAll(prev.selectedFolders)
-        val onlyRemovedFolders = foldersChanged &&
-            !otherFiltersChanged &&
-            prev.selectedFolders.isNotEmpty() &&
-            updated.selectedFolders.isNotEmpty() &&
+        val onlyRemovedFolders = foldersChanged && !otherFiltersChanged &&
+            prev.selectedFolders.isNotEmpty() && updated.selectedFolders.isNotEmpty() &&
             prev.selectedFolders.containsAll(updated.selectedFolders)
         val addedFolders = if (onlyAddedFolders) updated.selectedFolders - prev.selectedFolders else emptySet()
         val removedFolders = if (onlyRemovedFolders) prev.selectedFolders - updated.selectedFolders else emptySet()
@@ -1051,24 +1092,23 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             saveSettings(updated)
             _uiState.update { state -> state.copy(settings = updated) }
             playerPool.setSpeed(updated.playbackSpeed)
-            viewModelScope.launch {
-                refreshMetaAndLibrary()
-                val tabsToAppend = buildList {
-                    if (reloadForYou) add(AppTab.FOR_YOU)
-                    for (tab in listOf(AppTab.LIKES, AppTab.FAVORITES)) {
-                        if (_uiState.value.feeds[tab]?.isLoaded == true) add(tab)
-                    }
-                }
-                for (tab in tabsToAppend) {
-                    val curFeed = _uiState.value.feeds[tab]
-                    if (curFeed == null || !curFeed.isLoaded || curFeed.videos.isEmpty()) {
-                        if (_uiState.value.activeTab == tab) lastActivatedKey = null
-                        loadTabFeed(tab, resetPosition = false)
-                    } else {
-                        appendFoldersToFeedTail(tab, addedFolders)
-                    }
+            val tabsToAppend = buildList {
+                if (reloadForYou) add(AppTab.FOR_YOU)
+                for (tab in listOf(AppTab.LIKES, AppTab.FAVORITES)) {
+                    if (_uiState.value.feeds[tab]?.isLoaded == true) add(tab)
                 }
             }
+            for (tab in tabsToAppend) {
+                val curFeed = _uiState.value.feeds[tab]
+                if (curFeed == null || !curFeed.isLoaded || curFeed.videos.isEmpty() || feedLoadJobs[tab]?.isActive == true) {
+                    if (_uiState.value.activeTab == tab) lastActivatedKey = null
+                    loadTabFeed(tab, resetPosition = false)
+                } else {
+                    savedAnchorByTab.remove(tab)
+                    appendFoldersToFeedTail(tab, addedFolders, updated)
+                }
+            }
+            viewModelScope.launch { refreshMetaAndLibrary() }
             return
         }
 
@@ -1080,34 +1120,66 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                     if (_uiState.value.feeds[tab]?.isLoaded == true) add(tab)
                 }
             }
+            val tabsToReload = mutableListOf<AppTab>()
+            val tabsToPruneInPlace = mutableListOf<AppTab>()
+            for (tab in tabsToPrune) {
+                savedAnchorByTab.remove(tab)
+                if (feedLoadJobs[tab]?.isActive == true) tabsToReload.add(tab)
+                else tabsToPruneInPlace.add(tab)
+            }
+            var activeCurrentChanged = false
+            var activeNeedsReactivate = false
             _uiState.update { state ->
+                activeCurrentChanged = false
+                activeNeedsReactivate = false
                 val patchedFeeds = state.feeds.toMutableMap()
-                for (tab in tabsToPrune) {
+                for (tab in tabsToPruneInPlace) {
                     val cur = patchedFeeds[tab] ?: continue
                     if (!cur.isLoaded || cur.videos.isEmpty()) continue
                     val oldIdx = cur.currentIndex.coerceIn(0, cur.videos.lastIndex)
                     val oldCurrent = cur.videos[oldIdx]
                     val removedBefore = cur.videos.subList(0, oldIdx).count { it.folder in removedFolders }
                     val newList = cur.videos.filterNot { it.folder in removedFolders }
+                    if (newList.size == cur.videos.size) continue
                     val currentRemoved = oldCurrent.folder in removedFolders
                     val newIdx = if (newList.isEmpty()) 0 else (oldIdx - removedBefore).coerceIn(0, newList.lastIndex)
+                    val bumpGen = currentRemoved || removedBefore > 0 || newList.isEmpty()
+                    if (tab == state.activeTab) {
+                        activeNeedsReactivate = true
+                        if (currentRemoved || newList.isEmpty()) activeCurrentChanged = true
+                    }
                     patchedFeeds[tab] = cur.copy(
                         videos = newList,
                         currentIndex = newIdx,
                         savedPositionMs = if (currentRemoved || newList.isEmpty()) 0L else cur.savedPositionMs,
                         userPaused = if (currentRemoved || newList.isEmpty()) false else cur.userPaused,
-                        generation = if (currentRemoved) cur.generation + 1 else cur.generation
+                        generation = if (bumpGen) cur.generation + 1 else cur.generation
                     )
                 }
                 state.copy(settings = updated, feeds = patchedFeeds)
             }
             playerPool.setSpeed(updated.playbackSpeed)
-            if (_uiState.value.isInShortsMode && _uiState.value.activeTab in tabsToPrune) {
+            if (_uiState.value.isInShortsMode && activeNeedsReactivate) {
                 lastActivatedKey = null
-                activateActiveTabVideo(forceSeek = true)
+                activateActiveTabVideo(forceSeek = activeCurrentChanged)
+            }
+            for (tab in tabsToReload) {
+                if (_uiState.value.activeTab == tab) lastActivatedKey = null
+                loadTabFeed(tab, resetPosition = false)
             }
             viewModelScope.launch { refreshMetaAndLibrary() }
             return
+        }
+
+        if (sortChanged) {
+            savedAnchorByTab.remove(AppTab.FOR_YOU)
+        } else if (filtersChanged) {
+            for ((tab, f) in stateNow.feeds) {
+                if (tab == AppTab.LIBRARY || !f.isLoaded) continue
+                if (tab != AppTab.FOR_YOU && !foldersChanged) continue
+                val cv = f.currentVideo
+                if (cv != null && tab !in savedAnchorByTab) savedAnchorByTab[tab] = SavedFeedAnchor(cv.filePath, f.savedPositionMs, f.userPaused)
+            }
         }
 
         saveSettings(updated)
@@ -1138,6 +1210,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun reshuffleForYou() {
+        cancelAppends()
         savedAnchorByTab.clear()
         unfilteredFeedSnapshots.clear()
         sessionPositions.clear()
@@ -1346,6 +1419,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        cancelAppends()
         feedLoadJobs.values.forEach { it.cancel() }
         feedLoadJobs.clear()
         progressPollerJob?.cancel()
