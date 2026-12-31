@@ -520,6 +520,8 @@ class PlayerPool(context: Context) {
         val extractor = MediaExtractor()
         var videoDurUs = 0L
         var audioDurUs = 0L
+        var videoTrackIndex = -1
+        var lastVideoSampleUs = 0L
         try {
             try {
                 extractor.setDataSource(appContext, uri, null)
@@ -531,8 +533,25 @@ class PlayerPool(context: Context) {
                 val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
                 if (!fmt.containsKey(MediaFormat.KEY_DURATION)) continue
                 val durUs = fmt.getLong(MediaFormat.KEY_DURATION)
-                if (mime.startsWith("video/") && durUs > videoDurUs) videoDurUs = durUs
+                if (mime.startsWith("video/") && durUs > videoDurUs) {
+                    videoDurUs = durUs
+                    videoTrackIndex = i
+                }
                 if (mime.startsWith("audio/") && durUs > audioDurUs) audioDurUs = durUs
+            }
+
+            // Only scan the last GOP when tracks actually mismatch (>20ms), leaving normal videos untouched.
+            if (videoTrackIndex >= 0 && videoDurUs > 0L && audioDurUs > 0L &&
+                kotlin.math.abs(audioDurUs - videoDurUs) > 20_000L
+            ) {
+                extractor.selectTrack(videoTrackIndex)
+                extractor.seekTo(videoDurUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                while (true) {
+                    val sampleTimeUs = extractor.sampleTime
+                    if (sampleTimeUs < 0L) break
+                    if (sampleTimeUs > lastVideoSampleUs) lastVideoSampleUs = sampleTimeUs
+                    if (!extractor.advance()) break
+                }
             }
         } catch (_: Exception) {
             return MediaItem.fromUri(uri)
@@ -541,7 +560,14 @@ class PlayerPool(context: Context) {
         }
 
         val clipEndMs = if (videoDurUs > 0L && audioDurUs > 0L && kotlin.math.abs(audioDurUs - videoDurUs) > 20_000L) {
-            (minOf(videoDurUs, audioDurUs) / 1000L).coerceAtLeast(100L)
+            val effectiveVideoUs = if (lastVideoSampleUs > 0L) minOf(videoDurUs, lastVideoSampleUs) else videoDurUs
+            val rawEndMs = minOf(effectiveVideoUs, audioDurUs) / 1000L
+            val trimmedEndMs = if (rawEndMs > 500L) rawEndMs - 35L else rawEndMs
+            Log.d(
+                "RustShortsPerf",
+                "Clip ${item.displayName}: vid=${videoDurUs / 1000}ms aud=${audioDurUs / 1000}ms lastVid=${lastVideoSampleUs / 1000}ms clipEnd=${trimmedEndMs}ms"
+            )
+            trimmedEndMs.coerceAtLeast(100L)
         } else {
             C.TIME_END_OF_SOURCE
         }
