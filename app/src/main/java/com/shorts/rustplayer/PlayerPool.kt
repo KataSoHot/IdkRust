@@ -74,6 +74,8 @@ class PlayerPool(context: Context) {
                     /* bufferForPlaybackAfterRebufferMs = */ 100
                 )
                 .setTargetBufferBytes(32 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBackBuffer(30_000, /* retainBackBufferFromKeyframe = */ true)
                 .build()
 
             val audioAttributes = AudioAttributes.Builder()
@@ -87,7 +89,7 @@ class PlayerPool(context: Context) {
                 .setHandleAudioBecomingNoisy(true)
                 .build()
                 .apply {
-                    repeatMode = Player.REPEAT_MODE_ONE
+                    repeatMode = Player.REPEAT_MODE_ALL
                     setSeekParameters(SeekParameters.EXACT)
                 }
 
@@ -231,7 +233,7 @@ class PlayerPool(context: Context) {
 
                 slot.player.playWhenReady = false
                 slot.player.playbackParameters = PlaybackParameters(speed)
-                slot.player.setMediaItem(MediaItem.fromUri(Uri.parse(item.uri)))
+                val mi = MediaItem.fromUri(Uri.parse(item.uri)); slot.player.setMediaItems(listOf(mi, mi))
                 slot.player.prepare()
 
                 if (path == current.filePath) {
