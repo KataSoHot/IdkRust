@@ -173,14 +173,10 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isScanning) return
         viewModelScope.launch {
             _uiState.update { it.copy(isScanning = true) }
-            val s = _uiState.value.settings
             withContext(Dispatchers.IO) {
                 if (!dbReady) {
                     val dbFile = File(getApplication<Application>().filesDir, "rustshorts.db")
                     dbReady = RustBridge.initDb(dbFile.absolutePath)
-                }
-                if (forceRescan) {
-                    MediaScanner.triggerMediaScanForNewFiles(getApplication(), s.selectedFolders)
                 }
                 val scanned = MediaScanner.scanDeviceVideos(getApplication())
                 if (scanned.isNotEmpty()) {

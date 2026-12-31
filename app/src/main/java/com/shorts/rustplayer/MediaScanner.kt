@@ -2,106 +2,11 @@ package com.shorts.rustplayer
 
 import android.content.ContentUris
 import android.content.Context
-import android.media.MediaScannerConnection
-import android.os.Environment
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.provider.MediaStore
-import java.io.File
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 object MediaScanner {
-
-    private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "mov", "m4v", "3gp", "ts")
-
-    /**
-     * Finds video files on disk that MediaStore hasn't indexed yet (e.g. written by ffmpeg/Termux)
-     * and asks Android's MediaScannerConnection to index them before querying MediaStore.
-     */
-    fun triggerMediaScanForNewFiles(context: Context, extraFolders: Set<String> = emptySet()) {
-        val indexedPaths = HashSet<String>(4096)
-        val indexedParents = HashSet<File>()
-        try {
-            context.contentResolver.query(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                arrayOf(MediaStore.Video.Media.DATA),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
-                if (dataCol >= 0) {
-                    while (cursor.moveToNext()) {
-                        val p = cursor.getString(dataCol)?.trim()?.replace(Regex("/+"), "/")
-                        if (!p.isNullOrEmpty()) {
-                            indexedPaths.add(p)
-                            File(p).parentFile?.let { indexedParents.add(it) }
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {}
-
-        val roots = LinkedHashSet<File>()
-        listOf(
-            Environment.DIRECTORY_DOWNLOADS,
-            Environment.DIRECTORY_MOVIES,
-            Environment.DIRECTORY_DCIM
-        ).forEach { dirType ->
-            @Suppress("DEPRECATION")
-            val dir = Environment.getExternalStoragePublicDirectory(dirType)
-            if (dir != null && dir.exists() && dir.isDirectory) roots.add(dir)
-        }
-        for (p in indexedParents) {
-            if (p.exists() && p.isDirectory) roots.add(p)
-        }
-
-        val toScan = LinkedHashSet<String>()
-        val visited = HashSet<String>()
-
-        fun walk(dir: File, depth: Int) {
-            if (depth > 3 || toScan.size >= 500) return
-            val canonical = try { dir.canonicalPath } catch (_: Exception) { dir.absolutePath }
-            if (!visited.add(canonical)) return
-            val children = try { dir.listFiles() } catch (_: Exception) { null } ?: return
-            if (children.any { it.name == ".nomedia" }) return
-            for (f in children) {
-                if (f.isDirectory) {
-                    if (!f.name.startsWith(".")) walk(f, depth + 1)
-                } else if (f.isFile && f.length() > 0L) {
-                    val lower = f.name.lowercase()
-                    if (lower.startsWith(".trashed") || lower.endsWith(".tmp") || lower.endsWith(".part")) continue
-                    val ext = f.extension.lowercase()
-                    if (ext in VIDEO_EXTS) {
-                        val norm = f.absolutePath.replace(Regex("/+"), "/")
-                        if (norm !in indexedPaths) {
-                            toScan.add(norm)
-                        }
-                    }
-                }
-            }
-        }
-
-        for (r in roots) {
-            if (extraFolders.isNotEmpty()) {
-                val match = extraFolders.any { r.name.equals(it, ignoreCase = true) }
-                if (match || r.parentFile == null || r.name in setOf("Download", "Movies", "DCIM")) {
-                    walk(r, 0)
-                }
-            } else {
-                walk(r, 0)
-            }
-        }
-
-        if (toScan.isEmpty()) return
-        val paths = toScan.toTypedArray()
-        val latch = CountDownLatch(paths.size)
-        try {
-            MediaScannerConnection.scanFile(context, paths, null) { _, _ ->
-                latch.countDown()
-            }
-            latch.await(5, TimeUnit.SECONDS)
-        } catch (_: Exception) {}
-    }
 
     @Suppress("DEPRECATION")
     fun scanDeviceVideos(context: Context): List<ScannedVideo> {
@@ -173,20 +78,32 @@ object MediaScanner {
 
                     val filePath = buildCanonicalPath(rawData, rawRelPath, folder, displayName)
 
-                    val durationMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                    var durationMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
                     val rawW = if (widthCol >= 0) cursor.getInt(widthCol) else 0
                     val rawH = if (heightCol >= 0) cursor.getInt(heightCol) else 0
                     val orientation = if (orientCol >= 0) cursor.getInt(orientCol) else 0
 
-                    val (effW, effH) = if (orientation == 90 || orientation == 270) {
+                    var (effW, effH) = if (orientation == 90 || orientation == 270) {
                         rawH to rawW
                     } else {
                         rawW to rawH
                     }
 
+                    val contentUriObj = ContentUris.withAppendedId(collection, id)
+                    val contentUri = contentUriObj.toString()
+
+                    // Fallback when MediaStore leaves duration/dimensions as 0 (common on ffmpeg outputs)
+                    if (durationMs <= 0L || effW <= 0 || effH <= 0) {
+                        val fallback = readMetadataFallback(context, contentUriObj, filePath)
+                        if (durationMs <= 0L && fallback.durationMs > 0L) durationMs = fallback.durationMs
+                        if ((effW <= 0 || effH <= 0) && fallback.width > 0 && fallback.height > 0) {
+                            effW = fallback.width
+                            effH = fallback.height
+                        }
+                    }
+
                     val dateAdded = if (addedCol >= 0) cursor.getLong(addedCol) else 0L
                     val dateModified = if (modCol >= 0) cursor.getLong(modCol) else 0L
-                    val contentUri = ContentUris.withAppendedId(collection, id).toString()
 
                     results.add(
                         ScannedVideo(
@@ -212,6 +129,29 @@ object MediaScanner {
         }
 
         return results
+    }
+
+    private data class MetaFallback(val durationMs: Long = 0L, val width: Int = 0, val height: Int = 0)
+
+    private fun readMetadataFallback(context: Context, uri: Uri, filePath: String): MetaFallback {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            try {
+                retriever.setDataSource(context, uri)
+            } catch (_: Exception) {
+                retriever.setDataSource(filePath)
+            }
+            val dur = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val (ew, eh) = if (rot == 90 || rot == 270) h to w else w to h
+            MetaFallback(dur, ew, eh)
+        } catch (_: Exception) {
+            MetaFallback()
+        } finally {
+            try { retriever.release() } catch (_: Exception) {}
+        }
     }
 
     private fun buildCanonicalPath(
