@@ -9,7 +9,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.shorts.rustplayer"
+        applicationId = "com.shorts.rustplayer2"
         minSdk = 29
         targetSdk = 35
         versionCode = 3
@@ -87,7 +87,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    val media3Version = "1.11.2"
+    val media3Version = "1.12.0-rc02"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
 
