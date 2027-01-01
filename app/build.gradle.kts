@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.shorts.rustplayer2"
+    namespace = "com.shorts.rustplayer"
     compileSdk = 36
 
     defaultConfig {
