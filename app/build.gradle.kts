@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.shorts.rustplayer"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.shorts.rustplayer2"
