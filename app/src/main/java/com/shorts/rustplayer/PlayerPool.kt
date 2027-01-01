@@ -2,8 +2,6 @@ package com.shorts.rustplayer
 
 import android.content.Context
 import android.graphics.SurfaceTexture
-import android.media.MediaExtractor
-import android.media.MediaFormat
 import android.net.Uri
 import android.util.Log
 import android.view.TextureView
@@ -235,7 +233,8 @@ class PlayerPool(context: Context) {
 
                 slot.player.playWhenReady = false
                 slot.player.playbackParameters = PlaybackParameters(speed)
-                val mi = buildSeamlessLoopMediaItem(item); slot.player.setMediaItems(listOf(mi, mi))
+                val mi = MediaItem.fromUri(Uri.parse(item.uri))
+                slot.player.setMediaItems(listOf(mi, mi))
                 slot.player.prepare()
 
                 if (path == current.filePath) {
@@ -508,61 +507,6 @@ class PlayerPool(context: Context) {
             activeDurationMs = dur,
             isPlaying = slot.player.isPlaying
         )
-    }
-
-    /**
-     * Clips the MediaItem end to the shorter of the video/audio track durations when they differ
-     * by >20ms (common in downloaded MP4s where AAC outlives H.264 by ~100ms), preventing the
-     * last video frame from freezing while ExoPlayer waits for the audio tail to end.
-     */
-    private fun buildSeamlessLoopMediaItem(item: VideoItem): MediaItem {
-        val uri = Uri.parse(item.uri)
-        val plain = MediaItem.fromUri(uri)
-        val ex = MediaExtractor()
-        try {
-            try { ex.setDataSource(appContext, uri, null) }
-            catch (_: Exception) { ex.setDataSource(item.filePath) }
-
-            var video = -1
-            var videoDur = 0L
-            var audioDur = 0L
-            for (i in 0 until ex.trackCount) {
-                val f = ex.getTrackFormat(i)
-                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
-                if (!f.containsKey(MediaFormat.KEY_DURATION)) continue
-                val d = f.getLong(MediaFormat.KEY_DURATION)
-                if (mime.startsWith("video/") && d > videoDur) { videoDur = d; video = i }
-                if (mime.startsWith("audio/") && d > audioDur) audioDur = d
-            }
-            if (video < 0 || audioDur - videoDur <= 20_000L) return plain
-
-            ex.selectTrack(video)
-            ex.seekTo(videoDur, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            var last = 0L
-            var prev = 0L
-            while (true) {
-                val t = ex.sampleTime
-                if (t < 0L) break
-                if (t > last) { prev = last; last = t }
-                else if (t > prev && t < last) prev = t
-                if (!ex.advance()) break
-            }
-            if (last == 0L) return plain
-
-            val frame = (if (prev > 0L) last - prev else 33_333L).coerceIn(8_000L, 100_000L)
-            return MediaItem.Builder()
-                .setUri(uri)
-                .setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder()
-                        .setEndPositionMs((last + frame + 999L) / 1000L)
-                        .build()
-                )
-                .build()
-        } catch (_: Exception) {
-            return plain
-        } finally {
-            try { ex.release() } catch (_: Exception) {}
-        }
     }
 
     fun release() {

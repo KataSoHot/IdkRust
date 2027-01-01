@@ -69,8 +69,12 @@ import com.shorts.rustplayer.HubTab
 import com.shorts.rustplayer.LibrarySection
 import com.shorts.rustplayer.PlayerPool
 import com.shorts.rustplayer.ShortsViewModel
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private val AppDarkColors = darkColorScheme(
@@ -105,6 +109,7 @@ fun ShortsApp(
         var showMoreSheet by remember { mutableStateOf(false) }
         var isCurrentPageZoomed by remember { mutableStateOf(false) }
         val context = LocalContext.current
+        val deleteScope = rememberCoroutineScope()
         var pendingDeletePath by rememberSaveable { mutableStateOf<String?>(null) }
         var pendingDeleteUri by rememberSaveable { mutableStateOf<String?>(null) }
         var pendingDeleteWasPaused by rememberSaveable { mutableStateOf(false) }
@@ -367,29 +372,47 @@ fun ShortsApp(
                             onDeleteVideo = {
                                 val t = activeVideo
                                 val u = Uri.parse(t.uri)
-                                val exists = try { context.contentResolver.query(u, arrayOf(MediaStore.Video.Media._ID), null, null, null)?.use { it.moveToFirst() } == true } catch (_: Exception) { File(t.filePath).exists() }
-                                if (!exists) viewModel.onVideoDeleted(t.filePath)
-                                else {
-                                    val wasPaused = uiState.feeds[uiState.activeTab]?.userPaused == true
-                                    viewModel.setPaused(true)
-                                    try {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                            pendingDeletePath = t.filePath
+                                val wasPaused = uiState.feeds[uiState.activeTab]?.userPaused == true
+                                deleteScope.launch {
+                                    val exists = withContext(Dispatchers.IO) {
+                                        try {
+                                            context.contentResolver.query(u, arrayOf(MediaStore.Video.Media._ID), null, null, null)?.use { it.moveToFirst() } == true
+                                        } catch (_: Exception) {
+                                            File(t.filePath).exists()
+                                        }
+                                    }
+                                    if (!exists) viewModel.onVideoDeleted(t.filePath)
+                                    else {
+                                        viewModel.setPaused(true)
+                                        try {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                                pendingDeletePath = t.filePath
+                                                pendingDeleteUri = null
+                                                pendingDeleteWasPaused = wasPaused
+                                                val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(u))
+                                                deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                                            } else if (withContext(Dispatchers.IO) { context.contentResolver.delete(u, null, null) } > 0) viewModel.onVideoDeleted(t.filePath)
+                                            else if (!wasPaused) viewModel.setPaused(false)
+                                        } catch (e: SecurityException) {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && e is RecoverableSecurityException) {
+                                                pendingDeletePath = t.filePath
+                                                pendingDeleteUri = t.uri
+                                                pendingDeleteWasPaused = wasPaused
+                                                deleteLauncher.launch(IntentSenderRequest.Builder(e.userAction.actionIntent.intentSender).build())
+                                            } else {
+                                                pendingDeletePath = null
+                                                pendingDeleteUri = null
+                                                pendingDeleteWasPaused = false
+                                                if (!wasPaused) viewModel.setPaused(false)
+                                                Toast.makeText(context, "Delete blocked", Toast.LENGTH_SHORT).show()
+                                            }
+                                        } catch (_: Exception) {
+                                            pendingDeletePath = null
                                             pendingDeleteUri = null
-                                            pendingDeleteWasPaused = wasPaused
-                                            val pi = MediaStore.createDeleteRequest(context.contentResolver, listOf(u))
-                                            deleteLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
-                                        } else if (context.contentResolver.delete(u, null, null) > 0) viewModel.onVideoDeleted(t.filePath)
-                                        else if (!wasPaused) viewModel.setPaused(false)
-                                    } catch (e: SecurityException) {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && e is RecoverableSecurityException) {
-                                            pendingDeletePath = t.filePath
-                                            pendingDeleteUri = t.uri
-                                            pendingDeleteWasPaused = wasPaused
-                                            deleteLauncher.launch(IntentSenderRequest.Builder(e.userAction.actionIntent.intentSender).build())
-                                        } else { pendingDeletePath = null; pendingDeleteUri = null; pendingDeleteWasPaused = false; if (!wasPaused) viewModel.setPaused(false); Toast.makeText(context, "Delete blocked", Toast.LENGTH_SHORT).show() }
-                                    } catch (_: Exception) {
-                                        pendingDeletePath = null; pendingDeleteUri = null; pendingDeleteWasPaused = false; if (!wasPaused) viewModel.setPaused(false); Toast.makeText(context, "Delete failed", Toast.LENGTH_SHORT).show()
+                                            pendingDeleteWasPaused = false
+                                            if (!wasPaused) viewModel.setPaused(false)
+                                            Toast.makeText(context, "Delete failed", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 }
                             },

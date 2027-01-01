@@ -328,6 +328,14 @@ pub fn mark_watched(conn: &Connection, file_path: &str, timestamp_ms: i64) -> Re
     Ok(())
 }
 
+pub fn set_position(conn: &Connection, file_path: &str, position_ms: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE videos SET last_position_ms = ?1 WHERE file_path = ?2",
+        params![position_ms.max(0), file_path],
+    )?;
+    Ok(())
+}
+
 pub fn get_folders(
     conn: &Connection,
     portrait_only: bool,
