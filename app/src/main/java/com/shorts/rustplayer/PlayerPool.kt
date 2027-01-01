@@ -517,72 +517,51 @@ class PlayerPool(context: Context) {
      */
     private fun buildSeamlessLoopMediaItem(item: VideoItem): MediaItem {
         val uri = Uri.parse(item.uri)
-        val extractor = MediaExtractor()
-        var videoDurUs = 0L
-        var audioDurUs = 0L
-        var videoTrackIndex = -1
-        var lastVideoSampleUs = 0L
+        val plain = MediaItem.fromUri(uri)
+        val ex = MediaExtractor()
         try {
-            try {
-                extractor.setDataSource(appContext, uri, null)
-            } catch (_: Exception) {
-                extractor.setDataSource(item.filePath)
-            }
-            for (i in 0 until extractor.trackCount) {
-                val fmt = extractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
-                if (!fmt.containsKey(MediaFormat.KEY_DURATION)) continue
-                val durUs = fmt.getLong(MediaFormat.KEY_DURATION)
-                if (mime.startsWith("video/") && durUs > videoDurUs) {
-                    videoDurUs = durUs
-                    videoTrackIndex = i
-                }
-                if (mime.startsWith("audio/") && durUs > audioDurUs) audioDurUs = durUs
-            }
+            try { ex.setDataSource(appContext, uri, null) }
+            catch (_: Exception) { ex.setDataSource(item.filePath) }
 
-            // Only scan the last GOP when tracks actually mismatch (>20ms), leaving normal videos untouched.
-            if (videoTrackIndex >= 0 && videoDurUs > 0L && audioDurUs > 0L &&
-                kotlin.math.abs(audioDurUs - videoDurUs) > 20_000L
-            ) {
-                extractor.selectTrack(videoTrackIndex)
-                extractor.seekTo(videoDurUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                while (true) {
-                    val sampleTimeUs = extractor.sampleTime
-                    if (sampleTimeUs < 0L) break
-                    if (sampleTimeUs > lastVideoSampleUs) lastVideoSampleUs = sampleTimeUs
-                    if (!extractor.advance()) break
-                }
+            var video = -1
+            var videoDur = 0L
+            var audioDur = 0L
+            for (i in 0 until ex.trackCount) {
+                val f = ex.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                if (!f.containsKey(MediaFormat.KEY_DURATION)) continue
+                val d = f.getLong(MediaFormat.KEY_DURATION)
+                if (mime.startsWith("video/") && d > videoDur) { videoDur = d; video = i }
+                if (mime.startsWith("audio/") && d > audioDur) audioDur = d
             }
-        } catch (_: Exception) {
-            return MediaItem.fromUri(uri)
-        } finally {
-            try { extractor.release() } catch (_: Exception) {}
-        }
+            if (video < 0 || audioDur - videoDur <= 20_000L) return plain
 
-        val clipEndMs = if (videoDurUs > 0L && audioDurUs > 0L && kotlin.math.abs(audioDurUs - videoDurUs) > 20_000L) {
-            val effectiveVideoUs = if (lastVideoSampleUs > 0L) minOf(videoDurUs, lastVideoSampleUs) else videoDurUs
-            val rawEndMs = minOf(effectiveVideoUs, audioDurUs) / 1000L
-            val trimmedEndMs = if (rawEndMs > 500L) rawEndMs - 35L else rawEndMs
-            Log.d(
-                "RustShortsPerf",
-                "Clip ${item.displayName}: vid=${videoDurUs / 1000}ms aud=${audioDurUs / 1000}ms lastVid=${lastVideoSampleUs / 1000}ms clipEnd=${trimmedEndMs}ms"
-            )
-            trimmedEndMs.coerceAtLeast(100L)
-        } else {
-            C.TIME_END_OF_SOURCE
-        }
+            ex.selectTrack(video)
+            ex.seekTo(videoDur, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            var last = 0L
+            var prev = 0L
+            while (true) {
+                val t = ex.sampleTime
+                if (t < 0L) break
+                if (t > last) { prev = last; last = t }
+                else if (t > prev && t < last) prev = t
+                if (!ex.advance()) break
+            }
+            if (last == 0L) return plain
 
-        return if (clipEndMs != C.TIME_END_OF_SOURCE) {
-            MediaItem.Builder()
+            val frame = (if (prev > 0L) last - prev else 33_333L).coerceIn(8_000L, 100_000L)
+            return MediaItem.Builder()
                 .setUri(uri)
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
-                        .setEndPositionMs(clipEndMs)
+                        .setEndPositionMs((last + frame + 999L) / 1000L)
                         .build()
                 )
                 .build()
-        } else {
-            MediaItem.fromUri(uri)
+        } catch (_: Exception) {
+            return plain
+        } finally {
+            try { ex.release() } catch (_: Exception) {}
         }
     }
 
