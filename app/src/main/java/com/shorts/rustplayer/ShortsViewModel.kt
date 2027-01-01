@@ -96,26 +96,7 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
     }
     private fun filterByFolders(list: List<VideoItem>, folders: Set<String>): List<VideoItem> =
         if (folders.isEmpty()) list else list.filter { it.folder in folders }
-    private fun computeResumePos(tab: AppTab, video: VideoItem?): Long {
-        if (video == null) return 0L
-        val savedPos = sessionPositions[tab to video.filePath] ?: video.lastPositionMs
-        return if (
-            savedPos > 1500L &&
-            video.durationMs > 3000L &&
-            savedPos < (video.durationMs - 1500L)
-        ) {
-            savedPos
-        } else 0L
-    }
-    private fun persistPlaybackPosition(filePath: String, positionMs: Long) {
-        val safePos = positionMs.coerceAtLeast(0L)
-        viewModelScope.launch(Dispatchers.IO) {
-            if (dbReady) {
-                RustBridge.setPosition(filePath, safePos)
-            }
-        }
-    }
-    @Volatile private var dbReady = false
+    private var dbReady = false
     private var lastActivatedKey: Pair<AppTab, String>? = null
     private var progressPollerJob: Job? = null
     private var watchedTimerJob: Job? = null
@@ -344,12 +325,12 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
                         Triple(0, anchorSnapshot.positionMs, anchorSnapshot.userPaused)
                     }
                     prevIdx >= 0 -> Triple(prevIdx, prev.savedPositionMs, prev.userPaused)
-                    else -> Triple(0, computeResumePos(tab, finalList.firstOrNull()), false)
+                    else -> Triple(0, 0L, false)
                 }
                 val updated = prev.copy(
                     videos = finalList,
                     currentIndex = targetIndex,
-                    savedPositionMs = if (resetPosition || jumpToPath != null) 0L else restoredPosMs,
+                    savedPositionMs = if (startFresh) 0L else restoredPosMs,
                     userPaused = if (startFresh) false else restoredPaused,
                     isLoaded = true,
                     generation = prev.generation + 1
@@ -646,7 +627,6 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             val prevPos = playerPool.getCurrentPosition(prevVideo.filePath)
             sessionPositions[tab to prevVideo.filePath] = prevPos
             patchVideoInAllFeeds(prevVideo.filePath) { it.copy(lastPositionMs = prevPos) }
-            persistPlaybackPosition(prevVideo.filePath, prevPos)
         }
 
         val pageChanged = (feed.currentIndex != pageIndex)
@@ -655,7 +635,14 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { state ->
                 val cur = state.feeds[tab] ?: return@update state
                 val latestTarget = cur.videos.getOrNull(pageIndex) ?: targetVideo
-                val resumePos = computeResumePos(tab, latestTarget)
+                val savedPos = sessionPositions[tab to latestTarget.filePath] ?: 0L
+                val resumePos = if (
+                    savedPos > 1500L &&
+                    latestTarget.durationMs > 3000L &&
+                    savedPos < (latestTarget.durationMs - 1500L)
+                ) {
+                    savedPos
+                } else 0L
                 val updated = cur.copy(
                     currentIndex = pageIndex,
                     savedPositionMs = resumePos,
@@ -733,7 +720,6 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
             watchedTimerJob?.cancel()
             sessionPositions[tab to current.filePath] = pos
             patchVideoInAllFeeds(current.filePath) { it.copy(lastPositionMs = pos) }
-            persistPlaybackPosition(current.filePath, pos)
         } else {
             scheduleWatchedMarkIfPlaying(current.filePath, true)
         }
@@ -1476,7 +1462,6 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         }
         sessionPositions[tab to current.filePath] = pos
         patchVideoInAllFeeds(current.filePath) { it.copy(lastPositionMs = pos) }
-        persistPlaybackPosition(current.filePath, pos)
     }
 
     private fun onExternalPause(filePath: String) {
@@ -1489,8 +1474,6 @@ class ShortsViewModel(application: Application) : AndroidViewModel(application) 
         val pos = playerPool.getCurrentPosition(filePath)
         watchedTimerJob?.cancel()
         sessionPositions[tab to filePath] = pos
-        patchVideoInAllFeeds(filePath) { it.copy(lastPositionMs = pos) }
-        persistPlaybackPosition(filePath, pos)
         _uiState.update { st ->
             val cur = st.feeds[tab] ?: return@update st
             st.copy(feeds = st.feeds + (tab to cur.copy(userPaused = true, savedPositionMs = pos)))

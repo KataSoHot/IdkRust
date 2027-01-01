@@ -21,7 +21,6 @@ object RustBridge {
     private external fun nativeSetHidden(filePath: String, hidden: Boolean): Boolean
     private external fun nativeDeleteVideo(filePath: String): Boolean
     private external fun nativeMarkWatched(filePath: String, timestampMs: Long): Boolean
-    private external fun nativeSetPosition(filePath: String, positionMs: Long): Boolean
     private external fun nativeGetFolders(portraitOnly: Boolean, maxDurationMs: Long): String
     private external fun nativeGetStats(maxDurationMs: Long): String
     private external fun nativeExportBackup(): String
@@ -74,7 +73,6 @@ object RustBridge {
     fun setHidden(filePath: String, hidden: Boolean): Boolean = nativeSetHidden(filePath, hidden)
     fun deleteVideo(filePath: String): Boolean = nativeDeleteVideo(filePath)
     fun markWatched(filePath: String, timestampMs: Long): Boolean = nativeMarkWatched(filePath, timestampMs)
-    fun setPosition(filePath: String, positionMs: Long): Boolean = nativeSetPosition(filePath, positionMs)
     fun exportBackup(): String = nativeExportBackup()
     fun importBackup(backupJson: String): Int = nativeImportBackup(backupJson)
 
